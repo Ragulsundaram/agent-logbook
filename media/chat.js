@@ -807,7 +807,18 @@ function caretRange (ed) {
 function typeIn (ed, text) {
   if (!text) return
   if (document.activeElement !== ed) ed.focus()
-  if (!document.execCommand('insertText', false, text)) {
+  // setting the caret again ends the browser's current typing step, so Undo takes back
+  // this text on its own, not together with the words typed just before or after it
+  const ownStep = () => {
+    const sel = getSelection()
+    if (!sel.rangeCount) return
+    const r = sel.getRangeAt(0)
+    sel.removeAllRanges()
+    sel.addRange(r)
+  }
+  ownStep()
+  if (document.execCommand('insertText', false, text)) ownStep()
+  else {
     const sel = getSelection()
     // both ends in the box: a selection reaching outside it must not delete the page around it
     if (!sel.rangeCount || !ed.contains(sel.getRangeAt(0).commonAncestorContainer)) return
