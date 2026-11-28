@@ -1023,7 +1023,10 @@ function buildComposer (id) {
     const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean)
     e.preventDefault()
     // text comes in as plain words, never as formatting
-    if (!files.length) { typeIn(ta, e.clipboardData?.getData('text/plain') || ''); return }
+    // put in a moment later: the editor delivers a paste as an editing command of its own,
+    // and the browser refuses a second one inside it, so the text went in by hand where
+    // Undo could not see it
+    if (!files.length) { const text = e.clipboardData?.getData('text/plain') || ''; setTimeout(() => { if (ta.isConnected) typeIn(ta, text) }, 0); return }
     addMany(c, files, insertPoint(ta))
   }
   // the same rule the button shows: Stop only with nothing to send, files still loading included
