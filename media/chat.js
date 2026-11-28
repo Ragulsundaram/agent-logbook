@@ -982,8 +982,9 @@ function buildComposer (id) {
   const fit = () => ta.classList.toggle('blank', !ta.value && !ta.querySelector('.cchip'))
   c.fit = fit
   ta.oninput = e => {
-    // a chip deleted by hand takes its picture or file with it
-    if (chipsGone(c)) { paintImages(c); placeLive() }
+    // a chip deleted by hand takes its picture or file with it; one brought back by Undo
+    // after that has nothing to send, so it goes again rather than look attached
+    if (chipsGone(c) || strayChip(c)) { paintImages(c); placeLive() }
     // not while a word is being composed (Japanese, Chinese, Korean input): changing the
     // text under the composition breaks it. It is done once the word is in
     if (!e?.isComposing) dropSpacers(ta)
@@ -1405,6 +1406,9 @@ function chipsGone (c) {
   }
   return gone
 }
+
+/** A chip in the text that stands for no picture or file still waiting to go. */
+const strayChip = c => [...c.ta.querySelectorAll('.cchip')].some(ch => c.chipOf.get(CHIP_ITEM.get(ch)) !== ch)
 
 /** The pictures and files in the order they stand in the text: the thumbnail first, then each chip. */
 function inTextOrder (c) {
