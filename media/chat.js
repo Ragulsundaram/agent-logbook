@@ -980,6 +980,19 @@ function buildComposer (id) {
   }
   ta.addEventListener('compositionend', () => { dropSpacers(ta); CHAT.drafts.set(id, ta.value); saveLayout(c) })
   ta.onkeydown = e => {
+    // Undo and Redo are done here: the editor around the webview takes these keys before
+    // the page can use them, and does not always pass them on, so a paste or typed text could not be undone
+    if (!e.isComposing && !e.altKey && (e.metaKey || e.ctrlKey)) {
+      const k = e.key.toLowerCase()
+      const redo = k === 'z' && e.shiftKey || k === 'y' && e.ctrlKey && !e.metaKey
+      if (k === 'z' || redo) {
+        e.preventDefault()
+        // stopped here so the editor does not also run its own Undo on top
+        e.stopPropagation()
+        document.execCommand(redo ? 'redo' : 'undo')
+        return
+      }
+    }
     if (!c.slash.hidden && slashKey(c, e)) return
     if (chipKey(ta, e)) return
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); cycleMode(c); return }
