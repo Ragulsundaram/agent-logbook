@@ -804,10 +804,23 @@ function caretRange (ed) {
 }
 
 /** Plain text typed in at the caret, the way the keyboard would, so Undo takes it back. */
-function typeIn (ed, text) {
-  if (!text) return
+function typeIn (ed, text, tryOnly = false) {
+  if (!text) return true
   if (document.activeElement !== ed) ed.focus()
-  if (!document.execCommand('insertText', false, text)) {
+  // setting the caret again ends the browser's current typing step, so Undo takes back
+  // this text on its own, not together with the words typed just before or after it
+  const ownStep = () => {
+    const sel = getSelection()
+    if (!sel.rangeCount) return
+    const r = sel.getRangeAt(0)
+    sel.removeAllRanges()
+    sel.addRange(r)
+  }
+  ownStep()
+  if (document.execCommand('insertText', false, text)) ownStep()
+  // the caller has a better moment to try again than putting the text in by hand
+  else if (tryOnly) return false
+  else {
     const sel = getSelection()
     // both ends in the box: a selection reaching outside it must not delete the page around it
     if (!sel.rangeCount || !ed.contains(sel.getRangeAt(0).commonAncestorContainer)) return
@@ -823,6 +836,7 @@ function typeIn (ed, text) {
     sel.addRange(r)
     ed.dispatchEvent(new Event('input'))
   }
+  return true
 }
 
 function makeEditor () {
@@ -971,8 +985,9 @@ function buildComposer (id) {
   const fit = () => ta.classList.toggle('blank', !ta.value && !ta.querySelector('.cchip'))
   c.fit = fit
   ta.oninput = e => {
-    // a chip deleted by hand takes its picture or file with it
-    if (chipsGone(c)) { paintImages(c); placeLive() }
+    // a chip deleted by hand takes its picture or file with it; one brought back by Undo
+    // after that has nothing to send, so it goes again rather than look attached
+    if (chipsGone(c) || strayChip(c)) { paintImages(c); placeLive() }
     // not while a word is being composed (Japanese, Chinese, Korean input): changing the
     // text under the composition breaks it. It is done once the word is in
     if (!e?.isComposing) dropSpacers(ta)
@@ -980,6 +995,19 @@ function buildComposer (id) {
   }
   ta.addEventListener('compositionend', () => { dropSpacers(ta); CHAT.drafts.set(id, ta.value); saveLayout(c) })
   ta.onkeydown = e => {
+    // Undo and Redo are done here: the editor around the webview takes these keys before
+    // the page can use them, and does not always pass them on, so a paste or typed text could not be undone
+    if (!e.isComposing && !e.altKey && (e.metaKey || e.ctrlKey)) {
+      const k = e.key.toLowerCase()
+      const redo = k === 'z' && e.shiftKey || k === 'y' && e.ctrlKey && !e.metaKey
+      if (k === 'z' || redo) {
+        e.preventDefault()
+        // stopped here so the editor does not also run its own Undo on top
+        e.stopPropagation()
+        document.execCommand(redo ? 'redo' : 'undo')
+        return
+      }
+    }
     if (!c.slash.hidden && slashKey(c, e)) return
     if (chipKey(ta, e)) return
     if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); cycleMode(c); return }
@@ -999,7 +1027,15 @@ function buildComposer (id) {
     const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean)
     e.preventDefault()
     // text comes in as plain words, never as formatting
-    if (!files.length) { typeIn(ta, e.clipboardData?.getData('text/plain') || ''); return }
+    // the editor delivers a paste as an editing command of its own, and the browser refuses
+    // a second one inside it (the text would then go in by hand, where Undo cannot see it).
+    // So when it is refused, it goes in the moment that command is done: before any click
+    // or key is handled, so it lands where the caret was and a send already includes it
+    if (!files.length) {
+      const text = e.clipboardData?.getData('text/plain') || ''
+      if (!typeIn(ta, text, true)) queueMicrotask(() => { if (ta.isConnected) typeIn(ta, text) })
+      return
+    }
     addMany(c, files, insertPoint(ta))
   }
   // the same rule the button shows: Stop only with nothing to send, files still loading included
@@ -1378,6 +1414,9 @@ function chipsGone (c) {
   }
   return gone
 }
+
+/** A chip in the text that stands for no picture or file still waiting to go. */
+const strayChip = c => [...c.ta.querySelectorAll('.cchip')].some(ch => c.chipOf.get(CHIP_ITEM.get(ch)) !== ch)
 
 /** The pictures and files in the order they stand in the text: the thumbnail first, then each chip. */
 function inTextOrder (c) {
