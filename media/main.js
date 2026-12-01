@@ -810,13 +810,21 @@ function drawDeleted (q) {
     (SOURCE === 'all' || x.provider === SOURCE) && (!q || x.title.toLowerCase().includes(q)))
   const rows = $('#rows'); rows.innerHTML = ''
   rows.appendChild(el('div', 'delnote', 'Deleted chats stay on this laptop. Restore puts one back where it was.'))
+  if (TRASHED.length) {
+    const all = el('button', 'restorebtn', 'Empty')
+    all.title = 'Move every deleted chat to the system Trash'
+    all.onclick = () => send({ type: 'purge' })
+    rows.appendChild(all)
+  }
   for (const x of list) {
     const r = el('div', 'row deleted')
     r.appendChild(sourceIcon(x.provider))
     r.append(el('span', 't', x.title), el('span', 'age', ago(x.deletedAt) + ' ago'))
     const b = el('button', 'restorebtn', 'Restore')
     b.onclick = e => { e.stopPropagation(); b.disabled = true; send({ type: 'restore', name: x.name }) }
-    r.appendChild(b)
+    const g = el('button', 'restorebtn', 'Delete for good')
+    g.onclick = e => { e.stopPropagation(); send({ type: 'purge', name: x.name }) }
+    r.append(b, g)
     r.title = `${x.project} · ${x.messages} messages · deleted ${ago(x.deletedAt)} ago`
     rows.appendChild(r)
   }

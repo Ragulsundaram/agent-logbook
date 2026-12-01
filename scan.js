@@ -2915,6 +2915,20 @@ function restore (name) {
   return { ok: true }
 }
 
+/** The file behind a deleted chat's name, or null when the name is not one. */
+function trashedPath (name) {
+  if (!/^\d+-[\w.-]+\.jsonl$/.test(String(name))) return null
+  const file = path.join(TRASH, name)
+  return fs.existsSync(file) ? file : null
+}
+
+/** Drop what is remembered about a deleted chat once its file is gone for good. */
+function forgetTrashed (name) {
+  TRASH_MEMO.delete(path.join(TRASH, name))
+  const st = state()
+  if (st.trashed) { delete st.trashed[name]; saveState(st) }
+}
+
 /** A folder like .../My Workspace/.cursor belongs to My Workspace, not ".cursor". */
 function projectName (cwd) {
   if (!cwd) return '~'
@@ -3084,5 +3098,5 @@ try {
 
 module.exports = {
   writePrivate, mkdirPrivate, board, textOf, summariseForTest: summariseFile, setBin, index, rescan, search, warmSearch, liveSessionsAsync, resourcesAsync, sessionForPid, livePids, editAt, rename, agents: subAgents, agentTranscript, streaks, analytics, dashboard, branchMap, brief, isFlagged, livePid,
-  readOnlyCache, saveCacheNow, groups, groupsFor, editGroups, projectName, refreshUsage, setFlag, trash, trashedList, restore, transcriptQuick, codexLiveAsync, imageAt, liveSessions, memories, transcript, sessionList, stats, trend, limits, toMarkdown, HOME,
+  readOnlyCache, saveCacheNow, groups, groupsFor, editGroups, projectName, refreshUsage, setFlag, trash, trashedList, restore, trashedPath, forgetTrashed, transcriptQuick, codexLiveAsync, imageAt, liveSessions, memories, transcript, sessionList, stats, trend, limits, toMarkdown, HOME,
   summariseCodexForTest: summariseCodex, headForTest: headOf }

@@ -122,7 +122,8 @@ folder other accounts on this computer can change.
 `custom-title` line to a Claude transcript when you rename a chat, which is how
 Claude Code reads the new name back. Renaming a Codex chat writes nothing to the
 transcript. Deleting a chat moves the file to `~/.claude/trashed-sessions`
-rather than unlinking it.
+rather than unlinking it. "Delete for good" (or "Empty") on a deleted chat, after
+a confirmation, moves that file on to your system Trash.
 Chatting from the logbook keeps two small things under `~/.agent-logbook`:
 `cutoff.json`, the chats whose reply a window reload cut off (so they can offer
 Continue, cleared after two days), and `pastes/`, pictures pasted into an answer

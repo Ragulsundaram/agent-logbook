@@ -3047,6 +3047,29 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             vscode.window.setStatusBarMessage('$(check) Chat restored', 2500)
             break
           }
+          case 'purge': {
+            // one chat by name, or every deleted chat when no name is given
+            const names = msg.name ? [msg.name] : scan.trashedList().map(x => x.name)
+            const files = names.map(n => [n, scan.trashedPath(n)]).filter(x => x[1])
+            if (!files.length) return
+            const what = msg.name ? 'this chat' : `${files.length} deleted chats`
+            const pick = await vscode.window.showWarningMessage(
+              `Delete ${what} for good?`,
+              { modal: true, detail: 'It moves to your system Trash and can no longer be restored from the logbook.' },
+              'Delete for good')
+            if (pick !== 'Delete for good') return
+            let failed = 0
+            for (const [name, file] of files) {
+              try {
+                await vscode.workspace.fs.delete(vscode.Uri.file(file), { useTrash: true })
+                scan.forgetTrashed(name)
+              } catch { failed++ }
+            }
+            if (failed) vscode.window.showWarningMessage(`Could not move ${failed} chat${failed === 1 ? '' : 's'} to the system Trash.`)
+            post({ type: 'trashed', data: scan.trashedList() })
+            vscode.window.setStatusBarMessage('$(check) Moved to the system Trash', 2500)
+            break
+          }
           case 'rename': {
             const done = await renameEverywhere(msg.id, msg.title)
             if (!done.ok) return
