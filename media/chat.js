@@ -804,8 +804,8 @@ function caretRange (ed) {
 }
 
 /** Plain text typed in at the caret, the way the keyboard would, so Undo takes it back. */
-function typeIn (ed, text) {
-  if (!text) return
+function typeIn (ed, text, tryOnly = false) {
+  if (!text) return true
   if (document.activeElement !== ed) ed.focus()
   // setting the caret again ends the browser's current typing step, so Undo takes back
   // this text on its own, not together with the words typed just before or after it
@@ -818,6 +818,8 @@ function typeIn (ed, text) {
   }
   ownStep()
   if (document.execCommand('insertText', false, text)) ownStep()
+  // the caller has a better moment to try again than putting the text in by hand
+  else if (tryOnly) return false
   else {
     const sel = getSelection()
     // both ends in the box: a selection reaching outside it must not delete the page around it
@@ -834,6 +836,7 @@ function typeIn (ed, text) {
     sel.addRange(r)
     ed.dispatchEvent(new Event('input'))
   }
+  return true
 }
 
 function makeEditor () {
@@ -1024,10 +1027,15 @@ function buildComposer (id) {
     const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean)
     e.preventDefault()
     // text comes in as plain words, never as formatting
-    // put in a moment later: the editor delivers a paste as an editing command of its own,
-    // and the browser refuses a second one inside it, so the text went in by hand where
-    // Undo could not see it
-    if (!files.length) { const text = e.clipboardData?.getData('text/plain') || ''; setTimeout(() => { if (ta.isConnected) typeIn(ta, text) }, 0); return }
+    // the editor delivers a paste as an editing command of its own, and the browser refuses
+    // a second one inside it (the text would then go in by hand, where Undo cannot see it).
+    // So when it is refused, it goes in the moment that command is done: before any click
+    // or key is handled, so it lands where the caret was and a send already includes it
+    if (!files.length) {
+      const text = e.clipboardData?.getData('text/plain') || ''
+      if (!typeIn(ta, text, true)) queueMicrotask(() => { if (ta.isConnected) typeIn(ta, text) })
+      return
+    }
     addMany(c, files, insertPoint(ta))
   }
   // the same rule the button shows: Stop only with nothing to send, files still loading included
