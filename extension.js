@@ -3054,7 +3054,9 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             // moment before reading the list back
             setTimeout(() => {
               scan.index(true)
-              post({ type: 'sessions', data: scan.sessionList(live) })
+              const list = scan.sessionList(live)
+              post({ type: 'sessions', data: list })
+              paintChatTabs(list)
             }, done.live ? 900 : 0)
             post({ type: 'sessions', data: scan.sessionList(live) })
             // Say which happened. Without this, a rename the running session
@@ -3607,7 +3609,15 @@ function paintChatTab (ctx, panel, state) {
 function paintChatTabs (list) {
   if (!CHAT_TABS.size || !EXT_CTX) return
   const by = new Map(list.map(x => [x.id, x.live]))
-  for (const [id, panel] of CHAT_TABS) paintChatTab(EXT_CTX, panel, by.get(id))
+  // the stored title, not the list's "(untitled)" stand-in, so a chat with no name keeps its tab's name
+  const titles = new Map(scan.index().map(x => [x.id, x.title]))
+  for (const [id, panel] of CHAT_TABS) {
+    // the name follows the chat's title, so a rename (here, in another view or by Claude) reaches the tab too
+    const st = TAB_STATE.get(panel)
+    const title = titles.get(id)
+    if (st && title) TAB_STATE.set(panel, { ...st, base: shortTitle(title) })
+    paintChatTab(EXT_CTX, panel, by.get(id))
+  }
 }
 let EXT_CTX = null
 
