@@ -167,6 +167,36 @@ test('a cleared chat stays counted while another chat on the same day goes on gr
   assert.equal(later['2026-08-01'].chats, 2)
 })
 
+test('a count one copy of a chat\'s day saw is kept when the other has as many messages and tokens', () => {
+  const k = keyOf('a')
+  // the transcript has since gained an agent and an edit, but no messages or tokens
+  const now = rw.chatDays([chat('a', { '2026-08-01': { messages: 5, tokens: 50, edits: 2, hours: { 9: 5 },
+    models: { m: { tokens: 50, cost: 1 } } } }, { agentDays: { '2026-08-01': 1 } })])
+  // the file saw more active time, another hour and another model's cost
+  const kept = { '2026-08-01': { [k]: { messages: 5, tokens: 50, activeMs: 9000, edits: 1, chats: 1, claudeChats: 1,
+    hours: { 9: 5, 10: 1 }, models: { m: { tokens: 40, cost: 3 }, n: { tokens: 0, cost: 2 } } } } }
+  const d = rw.mergeLedger(now, kept)['2026-08-01'][k]
+  assert.equal(d.agents, 1)
+  assert.equal(d.edits, 2)
+  assert.equal(d.activeMs, 9000)
+  assert.deepEqual(d.hours, { 9: 5, 10: 1 })
+  assert.deepEqual(d.models, { m: { tokens: 50, cost: 3 }, n: { tokens: 0, cost: 2 } })
+  // the same whichever copy comes first, so windows merging in any order agree
+  assert.deepEqual(rw.mergeLedger(rw.mergeLedger({}, kept), now), rw.mergeLedger(now, kept))
+  assert.deepEqual(rw.mergeLedger(now, rw.mergeLedger(now, kept)), rw.mergeLedger(now, kept))
+  assert.deepEqual(now['2026-08-01'][k].activeMs, 0)                    // the input is left alone
+})
+
+test('every count of a chat\'s day is kept at its larger value, including ones added later', () => {
+  const k = keyOf('a')
+  const now = rw.chatDays([chat('a', { '2026-08-01': { messages: 1 } })])
+  // read off the record itself, so a count added to it later is checked too
+  const counts = Object.keys(now['2026-08-01'][k]).filter(f => typeof now['2026-08-01'][k][f] === 'number')
+  assert.ok(counts.length >= 9)
+  const d = rw.mergeLedger(now, { '2026-08-01': { [k]: Object.fromEntries(counts.map(f => [f, 1e6])) } })['2026-08-01'][k]
+  for (const f of counts) assert.equal(d[f], 1e6, f)
+})
+
 test('chats are kept apart by provider and id, under a key that is not the id', () => {
   assert.match(keyOf('a'), /^[0-9a-f]{16}$/)
   assert.notEqual(keyOf('a'), keyOf('a', 'codex'))
@@ -325,4 +355,105 @@ test('dropping the totals takes the file and any half-written copy, and nothing 
   fs.mkdirSync(file)
   rw.dropLedger(file)
   assert.ok(fs.statSync(file).isDirectory())                    // a folder there is not ours to delete
+}))
+
+// A second editor window, played inside this one: `during` runs once at the named
+// fs call this window makes on `match`, the way another window's step could land there
+function meanwhile (name, match, during) {
+  const real = fs[name]
+  let done = false
+  fs[name] = function (p, ...rest) {
+    if (!done && String(p).endsWith(match)) { done = true; fs[name] = real; during() }
+    return real.call(fs, p, ...rest)
+  }
+  return () => { fs[name] = real }
+}
+const lockOf = file => file + '.lock'
+const keptKeys = file => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).days['2026-08-01'] || {}).sort()
+const other = () => rw.chatDays([chat('b', { '2026-08-01': { messages: 3, tokens: 30 } })])
+
+test('two windows writing at once both keep their chats', () => inTemp((dir, file) => {
+  // this window read the file and is about to lock it when the other writes its chat
+  const undo = meanwhile('openSync', '.lock', () => rw.keepLedger(file, other()))
+  try { rw.keepLedger(file, sample()) } finally { undo() }
+  assert.deepEqual(keptKeys(file), [keyOf('a'), keyOf('b')].sort())
+  assert.ok(!fs.existsSync(lockOf(file)))
+  assert.deepEqual(leftovers(file), [])
+}))
+
+test('while another window holds the lock, nothing is written and the totals still come back', () => inTemp((dir, file) => {
+  fs.mkdirSync(path.dirname(file))
+  fs.writeFileSync(lockOf(file), 'theirs')
+  assert.equal(rw.keepLedger(file, sample())['2026-08-01'].messages, 5)
+  assert.ok(!fs.existsSync(file))
+  assert.equal(fs.readFileSync(lockOf(file), 'utf8'), 'theirs')   // their lock is left alone
+  fs.rmSync(lockOf(file))
+  rw.keepLedger(file, sample())                                     // the next run catches up
+  assert.deepEqual(keptKeys(file), [keyOf('a')])
+}))
+
+test('a lock left by a window that stopped, or dated ahead of the clock, is cleared', () => inTemp((dir, file) => {
+  fs.mkdirSync(path.dirname(file))
+  for (const at of [Date.now() / 1000 - 3600, Date.now() / 1000 + 3600]) {
+    fs.rmSync(file, { force: true })
+    fs.writeFileSync(lockOf(file), '')                              // stopped before it wrote its token
+    fs.utimesSync(lockOf(file), at, at)
+    rw.keepLedger(file, sample())
+    assert.deepEqual(keptKeys(file), [keyOf('a')])
+    assert.ok(!fs.existsSync(lockOf(file)))
+    assert.deepEqual(leftovers(file), [])
+  }
+}))
+
+test('a fresh lock another window took while an old one was being cleared is put back', () => inTemp((dir, file) => {
+  fs.mkdirSync(path.dirname(file))
+  fs.writeFileSync(lockOf(file), 'old')
+  const past = Date.now() / 1000 - 3600
+  fs.utimesSync(lockOf(file), past, past)
+  // between this window finding the lock old and moving it, another clears it and takes its own
+  const undo = meanwhile('renameSync', '.lock', () => { fs.rmSync(lockOf(file)); fs.writeFileSync(lockOf(file), 'theirs') })
+  try { assert.equal(rw.keepLedger(file, sample())['2026-08-01'].messages, 5) } finally { undo() }
+  assert.equal(fs.readFileSync(lockOf(file), 'utf8'), 'theirs')
+  assert.ok(!fs.existsSync(file))
+  assert.deepEqual(leftovers(file), [])
+}))
+
+test('a window whose lock was taken from it while it wrote does not write', () => inTemp((dir, file) => {
+  // another window found the lock old (this one was asleep) and took it while this one wrote
+  const undo = meanwhile('writeFileSync', '.tmp', () => fs.writeFileSync(lockOf(file), 'theirs'))
+  try { rw.keepLedger(file, sample()) } finally { undo() }
+  assert.ok(!fs.existsSync(file))
+  assert.equal(fs.readFileSync(lockOf(file), 'utf8'), 'theirs')     // and does not let go of theirs
+  assert.deepEqual(leftovers(file), [])
+}))
+
+test('totals turned off in another window are not written back', () => inTemp((dir, file) => {
+  rw.keepLedger(file, sample())
+  // turned off after this window read the file, before it locked it
+  let undo = meanwhile('openSync', '.lock', () => rw.dropLedger(file))
+  try { rw.keepLedger(file, other()) } finally { undo() }
+  assert.ok(!fs.existsSync(file))
+  // turned off while this window was writing: its lock goes with the file
+  rw.keepLedger(file, sample())
+  undo = meanwhile('writeFileSync', '.tmp', () => rw.dropLedger(file))
+  try { rw.keepLedger(file, other()) } finally { undo() }
+  assert.ok(!fs.existsSync(file))
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [])
+}))
+
+test('a lock that cannot be taken or written leaves the file as it was', () => inTemp((dir, file) => {
+  fs.mkdirSync(path.dirname(file))
+  fs.writeFileSync(file, '{"v":2,"days":{}}')
+  fs.mkdirSync(lockOf(file))                                         // a folder where the lock goes, however old
+  const past = Date.now() / 1000 - 3600
+  fs.utimesSync(lockOf(file), past, past)
+  assert.equal(rw.keepLedger(file, sample())['2026-08-01'].messages, 5)
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"v":2,"days":{}}')
+  assert.ok(fs.statSync(lockOf(file)).isDirectory())
+  fs.rmdirSync(lockOf(file))
+  const write = fs.writeSync
+  fs.writeSync = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }
+  try { rw.keepLedger(file, sample()) } finally { fs.writeSync = write }
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"v":2,"days":{}}')
+  assert.ok(!fs.existsSync(lockOf(file)))                           // the lock it could not finish goes too
 }))

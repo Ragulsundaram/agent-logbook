@@ -36,7 +36,8 @@ function playYear (year, now = new Date()) {
 
 const emptyDay = () => ({ messages: 0, tokens: 0, cost: 0, activeMs: 0, edits: 0,
   chats: 0, claudeChats: 0, codexChats: 0, agents: 0, hours: {}, models: {} })
-const COUNTS = ['messages', 'tokens', 'cost', 'activeMs', 'edits', 'chats', 'claudeChats', 'codexChats', 'agents']
+// every count a chat's day has, read off the record itself so a count added later is never left out
+const COUNTS = Object.entries(emptyDay()).filter(([, v]) => typeof v === 'number').map(([k]) => k)
 // The UTC date of a moment, or '' for one that is not a valid time
 const dayOf = ts => { const t = new Date(ts); return Number.isFinite(t.getTime()) ? t.toISOString().slice(0, 10) : '' }
 // Every count here is added up from summaries or a file on disk, so each one is
@@ -117,9 +118,24 @@ function sumDays (byChat) {
 const dayTotals = sessions => sumDays(chatDays(sessions))
 
 // A chat's day kept in the ledger stands in for the transcript's own once that
-// has been cleared or cut short: whichever saw more of that chat's day wins. Kept
-// chat by chat, so a cleared chat stays counted while the others go on growing.
-const fuller = (a, b) => (a.messages !== b.messages ? a.messages > b.messages : a.tokens >= b.tokens)
+// has been cleared or cut short. Every count in a chat's day only ever grows, so
+// each copy is a lower bound and the larger of the two is kept count by count, at
+// every depth (each hour, each model's tokens and cost): an agent, edit or minute
+// one copy saw is never dropped because the other has as many messages, and the
+// result does not depend on which copy comes first, so windows merging the same
+// file in any order agree. Kept chat by chat, so a cleared chat stays counted
+// while the others go on growing. Hours are local, so a day seen from two time
+// zones can show in both hours; that only shapes the hours chart, never a total.
+const record = v => (v && typeof v === 'object' ? v : {})
+function larger (a, b) {
+  const out = {}
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (k === '__proto__') continue
+    const x = Object.hasOwn(a, k) ? a[k] : undefined, y = Object.hasOwn(b, k) ? b[k] : undefined
+    out[k] = typeof x === 'number' || typeof y === 'number' ? Math.max(num(x), num(y)) : larger(record(x), record(y))
+  }
+  return out
+}
 
 // The ledger is a file on disk, so each kept chat's day is rebuilt from numbers only
 function cleanDay (v) {
@@ -135,7 +151,7 @@ function cleanDay (v) {
 // in date and key order, so the same days always write the same file
 const sorted = o => Object.fromEntries(Object.entries(o).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
 
-/** Each chat's days (chatDays) with the ledger's filled in where it saw more. Neither input is changed. */
+/** Each chat's days (chatDays) with the ledger's filled in, count by count, where it saw more. Neither input is changed. */
 function mergeLedger (byChat, ledger) {
   const out = {}
   for (const [d, chats] of Object.entries(byChat || {})) out[d] = { ...chats }
@@ -145,7 +161,7 @@ function mergeLedger (byChat, ledger) {
       if (!isKey(k) || !v || typeof v !== 'object') continue
       const day = Object.hasOwn(out, d) ? out[d] : (out[d] = {})
       const kept = cleanDay(v)
-      if (!Object.hasOwn(day, k) || fuller(kept, day[k])) day[k] = kept
+      day[k] = Object.hasOwn(day, k) ? larger(day[k], kept) : kept
     }
   }
   for (const d of Object.keys(out)) out[d] = sorted(out[d])
@@ -162,37 +178,110 @@ function readLedger (file) {
   } catch { return null }
 }
 
+// Each editor window folds its chats into the same file, so a window reads, merges
+// and writes it only while holding a lock file beside it, made only where there is
+// none: a window that read the file before another wrote it never writes over that.
+// Taking the lock, writing and letting go is one synchronous step of a few
+// milliseconds, so a lock older than this (or dated ahead of the clock) was left by
+// a window that stopped while it held it.
+const LOCK_STALE_MS = 60e3
+// only a plain file is a lock a window made; anything else there is not ours to clear
+const stale = f => { const st = fs.lstatSync(f); return st.isFile() && Math.abs(Date.now() - st.mtimeMs) >= LOCK_STALE_MS }
+
+/**
+ * Move a lock left behind out of the way; true when it did. It is moved aside
+ * before it is deleted, and checked again once moved: if another window took a
+ * fresh lock in between, that one is what moved, and it is put back.
+ */
+function breakStale (lock) {
+  const aside = `${lock}.${process.pid}.tmp`
+  try {
+    if (!stale(lock)) return false
+    fs.renameSync(lock, aside)
+    if (stale(aside)) return true
+    // put back where it was; if yet another lock is there by now, the one moved is
+    // deleted below, and its window, finding it gone, does not write
+    try { fs.linkSync(aside, lock) } catch {}
+    return false
+  } catch { return false } finally { try { fs.rmSync(aside, { force: true }) } catch {} }
+}
+
+/** Take the lock, or '' when another window holds it. It holds a token only this taker knows. */
+function takeLock (lock) {
+  const token = `${process.pid}-${crypto.randomBytes(8).toString('hex')}`
+  for (let tries = 0; tries < 2; tries++) {
+    let fd
+    try { fd = fs.openSync(lock, 'wx', 0o600) } catch (err) {
+      if (err.code === 'EEXIST' && !tries && breakStale(lock)) continue
+      return ''
+    }
+    try {
+      fs.writeSync(fd, token)
+      return token
+    } catch {
+      try { fs.rmSync(lock, { force: true }) } catch {}
+      return ''
+    } finally { try { fs.closeSync(fd) } catch {} }
+  }
+  return ''
+}
+
+// Whether the lock is still this window's: one broken as stale, or taken away with
+// the file when the setting was turned off, is not written under.
+const holds = (lock, token) => { try { return fs.readFileSync(lock, 'utf8') === token } catch { return false } }
+const letGo = (lock, token) => { if (holds(lock, token)) try { fs.rmSync(lock, { force: true }) } catch {} }
+
 /**
  * Fold each chat's days (chatDays) into the totals file and return the day
  * totals of the two merged, or null when the file is there but cannot be read:
  * it is then left as it is, since writing over it would lose the days only it
- * still has. The write goes through a temporary file renamed into place, so two
- * editor windows writing at once never leave half a file, and a write that fails
- * takes its temporary file with it. A symbolic link at the path is replaced,
- * never written through.
+ * still has. The file is read again and merged again under the lock, so what
+ * another window wrote meanwhile is kept; when another window holds the lock,
+ * nothing is written and the next run catches up. A file deleted meanwhile (the
+ * setting turned off in another window) is not written back. The write goes
+ * through a temporary file renamed into place, so a reader never sees half a
+ * file, and a write that fails takes its temporary file with it. A symbolic link
+ * at the path is replaced, never written through.
  */
 function keepLedger (file, byChat) {
   const before = readLedger(file)
   if (!before) return null
   const merged = mergeLedger(byChat, before)
-  const text = JSON.stringify({ v: 2, days: merged })
-  if (text === JSON.stringify({ v: 2, days: before })) return sumDays(merged)
-  const tmp = `${file}.${process.pid}.tmp`
+  if (JSON.stringify(merged) === JSON.stringify(before)) return sumDays(merged)
+  const lock = `${file}.lock`
+  let token = ''
+  try { mkdirPrivate(path.dirname(file)); token = takeLock(lock) } catch {}
+  if (!token) return sumDays(merged)
   try {
-    mkdirPrivate(path.dirname(file))
-    writePrivate(tmp, text)
-    fs.renameSync(tmp, file)
-  } catch {
-    try { fs.rmSync(tmp, { force: true }) } catch {}
-  }
-  return sumDays(merged)
+    // read again: another window may have written, or deleted it, since
+    const now = readLedger(file)
+    if (!now) return null
+    if (Object.keys(before).length && !Object.keys(now).length) return sumDays(merged)
+    const latest = mergeLedger(byChat, now)
+    const text = JSON.stringify({ v: 2, days: latest })
+    if (text !== JSON.stringify({ v: 2, days: now })) {
+      const tmp = `${file}.${process.pid}.tmp`
+      try {
+        writePrivate(tmp, text)
+        if (!holds(lock, token)) throw new Error('lock lost')
+        fs.renameSync(tmp, file)
+      } catch {
+        try { fs.rmSync(tmp, { force: true }) } catch {}
+      }
+    }
+    return sumDays(latest)
+  } finally { letGo(lock, token) }
 }
 
-/** Delete the totals file, and any temporary copy a write cut short left beside it. A directory there is left alone. */
+/**
+ * Delete the totals file, its lock, and any temporary copy a write cut short left
+ * beside it. A directory there is left alone. A window writing at that moment
+ * finds its lock gone and does not write.
+ */
 function dropLedger (file) {
   const dir = path.dirname(file), base = path.basename(file)
   let names = []
-  try { names = fs.readdirSync(dir).filter(n => n.startsWith(base + '.') && n.endsWith('.tmp')) } catch {}
+  try { names = fs.readdirSync(dir).filter(n => n === `${base}.lock` || (n.startsWith(base + '.') && n.endsWith('.tmp'))) } catch {}
   for (const n of [base, ...names]) { try { fs.rmSync(path.join(dir, n), { force: true }) } catch {} }
 }
 
