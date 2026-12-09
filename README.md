@@ -138,9 +138,9 @@ rather than unlinking it.
 If you ask Rewind to keep yearly totals (`claudeHistory.rewindTotals`, off
 unless you say yes at the end of a Rewind), it keeps daily counts in
 `~/.agent-logbook/rewind-totals.json` - tokens, cost at API prices, messages,
-file edits, chats, agents, active time, hours of the day and model names, never
-prompts, titles, files or projects - so a chat Claude Code has since cleared
-still counts. Each chat's counts are filed under a short one-way hash of its id,
+file edits (each once it went through), chats, agents, active time, hours of the
+day and model names, never prompts, titles, files or projects - so a chat Claude
+Code has since cleared still counts. Each chat's counts are filed under a short one-way hash of its id,
 so a cleared chat stays counted while the others go on growing. It is written
 through a temporary file beside it, renamed into place, while a small lock file
 beside it (`rewind-totals.json.lock`, holding only a random token) keeps two

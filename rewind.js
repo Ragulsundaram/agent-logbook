@@ -54,6 +54,18 @@ const isName = m => typeof m === 'string' && m.length < 100 && m !== '__proto__'
 const chatKey = s => crypto.createHash('sha256').update(`${s.provider === 'codex' ? 'codex' : 'claude'}:${s.id}`).digest('hex').slice(0, 16)
 const isKey = k => /^[0-9a-f]{16}$/.test(k)
 
+// The edits still waiting for their result, by day. The scanner counts an edit
+// when Claude asks for it and takes it off again if the result is an error, so
+// one still waiting can yet go: Rewind counts an edit only once it went through,
+// which keeps every count in a chat's day one that never goes down while the
+// chat is there (the scanner's list also holds the chat's agents' waiting edits).
+function waiting (s) {
+  const by = {}
+  const pend = s._pend && typeof s._pend === 'object' ? s._pend : {}
+  for (const v of Object.values(pend)) if (Array.isArray(v) && isDay(v[2])) by[v[2]] = (Object.hasOwn(by, v[2]) ? by[v[2]] : 0) + 1
+  return by
+}
+
 /**
  * Each chat's own totals, by day and then by chat key. The day keys are the
  * scanner's own (UTC dates), so the numbers agree with the dashboard; the hours
@@ -67,6 +79,7 @@ function chatDays (sessions) {
   for (const s of sessions || []) {
     if (!s || typeof s.id !== 'string' || !s.id) continue
     const key = chatKey(s)
+    const pending = waiting(s)
     const at = d => {
       const day = Object.hasOwn(days, d) ? days[d] : (days[d] = {})
       return Object.hasOwn(day, key) ? day[key] : (day[key] = emptyDay())
@@ -78,7 +91,7 @@ function chatDays (sessions) {
       t.tokens += num(b.tokens)
       t.cost += num(b.cost)
       t.activeMs += num(b.activeMs)
-      t.edits += num(b.edits)
+      t.edits += num(num(b.edits) - (Object.hasOwn(pending, d) ? pending[d] : 0))
       for (const [h, n] of Object.entries(b.hours || {})) if (isHour(h)) t.hours[Number(h)] = (t.hours[Number(h)] || 0) + num(n)
       for (const [m, v] of Object.entries(b.models || {})) {
         if (!isName(m) || !v) continue
@@ -118,7 +131,8 @@ function sumDays (byChat) {
 const dayTotals = sessions => sumDays(chatDays(sessions))
 
 // A chat's day kept in the ledger stands in for the transcript's own once that
-// has been cleared or cut short. Every count in a chat's day only ever grows, so
+// has been cleared or cut short. Every count in a chat's day only ever grows while
+// the chat is there (an edit is counted once it went through, see waiting), so
 // each copy is a lower bound and the larger of the two is kept count by count, at
 // every depth (each hour, each model's tokens and cost): an agent, edit or minute
 // one copy saw is never dropped because the other has as many messages, and the

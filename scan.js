@@ -507,6 +507,9 @@ function withAgents (base, cache, next) {
     next[f] = rec
     mergeUsage(out, rec.s)
     out.agentTokens += rec.s.tokens; out.agentCost += rec.s.cost
+    // its edits still waiting for a result go with its edits, so Rewind can leave
+    // them out until they went through; the merged copy is never resumed from
+    for (const [k, v] of Object.entries(rec.s._pend || {})) (out._pend ||= {})[n + '|' + k] = v
     const started = new Date(rec.s.firstTs || NaN)
     if (launched.has(n.slice(0, -6)) && Number.isFinite(started.getTime())) {
       const d = started.toISOString().slice(0, 10)

@@ -169,15 +169,16 @@ test('a cleared chat stays counted while another chat on the same day goes on gr
 
 test('a count one copy of a chat\'s day saw is kept when the other has as many messages and tokens', () => {
   const k = keyOf('a')
-  // the transcript has since gained an agent and an edit, but no messages or tokens
-  const now = rw.chatDays([chat('a', { '2026-08-01': { messages: 5, tokens: 50, edits: 2, hours: { 9: 5 },
-    models: { m: { tokens: 50, cost: 1 } } } }, { agentDays: { '2026-08-01': 1 } })])
+  // the transcript has since gained an agent and an edit that went through, and one still
+  // waiting for its result, but no messages or tokens
+  const now = rw.chatDays([chat('a', { '2026-08-01': { messages: 5, tokens: 50, edits: 3, hours: { 9: 5 },
+    models: { m: { tokens: 50, cost: 1 } } } }, { agentDays: { '2026-08-01': 1 }, _pend: { 't:x': ['f', 'edit', '2026-08-01'] } })])
   // the file saw more active time, another hour and another model's cost
   const kept = { '2026-08-01': { [k]: { messages: 5, tokens: 50, activeMs: 9000, edits: 1, chats: 1, claudeChats: 1,
     hours: { 9: 5, 10: 1 }, models: { m: { tokens: 40, cost: 3 }, n: { tokens: 0, cost: 2 } } } } }
   const d = rw.mergeLedger(now, kept)['2026-08-01'][k]
   assert.equal(d.agents, 1)
-  assert.equal(d.edits, 2)
+  assert.equal(d.edits, 2)                                // the waiting one is not counted yet
   assert.equal(d.activeMs, 9000)
   assert.deepEqual(d.hours, { 9: 5, 10: 1 })
   assert.deepEqual(d.models, { m: { tokens: 50, cost: 3 }, n: { tokens: 0, cost: 2 } })
@@ -189,7 +190,10 @@ test('a count one copy of a chat\'s day saw is kept when the other has as many m
 
 test('every count of a chat\'s day is kept at its larger value, including ones added later', () => {
   const k = keyOf('a')
-  const now = rw.chatDays([chat('a', { '2026-08-01': { messages: 1 } })])
+  // a chat's day as Rewind reads it holds only counts that never go down while the chat
+  // is there; its one count that could (an edit still waiting) is left out until it went through
+  const now = rw.chatDays([chat('a', { '2026-08-01': { messages: 1, edits: 1 } }, { _pend: { 't:x': ['f', 'edit', '2026-08-01'] } })])
+  assert.equal(now['2026-08-01'][k].edits, 0)
   // read off the record itself, so a count added to it later is checked too
   const counts = Object.keys(now['2026-08-01'][k]).filter(f => typeof now['2026-08-01'][k][f] === 'number')
   assert.ok(counts.length >= 9)
@@ -457,3 +461,74 @@ test('a lock that cannot be taken or written leaves the file as it was', () => i
   assert.equal(fs.readFileSync(file, 'utf8'), '{"v":2,"days":{}}')
   assert.ok(!fs.existsSync(lockOf(file)))                           // the lock it could not finish goes too
 }))
+
+// ---------------------------------------------------------------- edits waiting for their result
+// A made-up transcript, written the way Claude Code writes one: an edit asked for, then its result
+const scan = require('../scan.js')
+const L = o => JSON.stringify(o) + '\n'
+const ask = (id, ts, extra = {}) => L({ type: 'assistant', timestamp: ts, ...extra,
+  message: { id: 'm-' + id, role: 'assistant', model: 'claude-sonnet-5', usage: { input_tokens: 10, output_tokens: 5 },
+    content: [{ type: 'tool_use', id, name: 'Edit', input: { file_path: '/tmp/demo/a.txt' } }] } })
+const answer = (id, ts, isError, extra = {}) => L({ type: 'user', timestamp: ts, ...extra,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: isError ? 'refused' : 'ok' }] } })
+const kept = (file, day) => Object.values(JSON.parse(fs.readFileSync(file, 'utf8')).days[day] || {})
+const T = '2026-08-01T10:00:00Z'
+
+test('an edit kept while it waited for its result, then refused, is not left in the kept totals', () => inTemp((dir, file) => {
+  const chatFile = path.join(dir, 'chat.jsonl')
+  fs.writeFileSync(chatFile, L({ type: 'user', timestamp: T, message: { role: 'user', content: 'go' } }) + ask('t1', T))
+  let s = scan.summariseForTest(chatFile)
+  assert.equal(s.days['2026-08-01'].edits, 1)            // the scanner counts it while it waits
+  rw.keepLedger(file, rw.chatDays([s]))
+  assert.equal(kept(file, '2026-08-01')[0].edits, 0)     // the kept totals do not, yet
+  fs.appendFileSync(chatFile, answer('t1', T, true))
+  s = scan.summariseForTest(chatFile, s)
+  assert.equal(s.days['2026-08-01'].edits, 0)
+  assert.equal(rw.keepLedger(file, rw.chatDays([s]))['2026-08-01'].edits, 0)
+  assert.equal(kept(file, '2026-08-01')[0].edits, 0)
+}))
+
+test('an edit that went through is kept, and stays kept once the chat is cleared', () => inTemp((dir, file) => {
+  const chatFile = path.join(dir, 'chat.jsonl')
+  fs.writeFileSync(chatFile, L({ type: 'user', timestamp: T, message: { role: 'user', content: 'go' } }) + ask('t1', T))
+  let s = scan.summariseForTest(chatFile)
+  rw.keepLedger(file, rw.chatDays([s]))
+  fs.appendFileSync(chatFile, answer('t1', T, false))
+  s = scan.summariseForTest(chatFile, s)
+  rw.keepLedger(file, rw.chatDays([s]))
+  assert.equal(kept(file, '2026-08-01')[0].edits, 1)
+  // the chat is cleared: its kept day stands in for it, edits and all
+  const days = rw.keepLedger(file, rw.chatDays([]))
+  assert.equal(days['2026-08-01'].edits, 1)
+  assert.equal(days['2026-08-01'].chats, 1)
+  assert.equal(kept(file, '2026-08-01')[0].edits, 1)
+}))
+
+test('an agent\'s edit waiting for its result is left out of its chat\'s kept totals too', () => inTemp((dir, file) => {
+  const chatFile = path.join(dir, 'chat.jsonl')
+  fs.writeFileSync(chatFile, L({ type: 'user', timestamp: T, message: { role: 'user', content: 'go' } }))
+  const sub = path.join(dir, 'chat', 'subagents')
+  fs.mkdirSync(sub, { recursive: true })
+  const agentFile = path.join(sub, 'agent-a.jsonl')
+  fs.writeFileSync(agentFile, ask('t2', T, { isSidechain: true }))
+  fs.writeFileSync(path.join(sub, 'agent-a.meta.json'), '{}')
+  const base = scan.summariseForTest(chatFile)
+  let s = scan.withAgentsForTest(base, {}, {})
+  assert.equal(s.days['2026-08-01'].edits, 1)
+  rw.keepLedger(file, rw.chatDays([s]))
+  assert.equal(kept(file, '2026-08-01')[0].edits, 0)
+  assert.equal(base._pend, undefined)                    // the chat's own summary is left as it was
+  // refused: gone from the agent's own count, and never in the kept one
+  fs.appendFileSync(agentFile, answer('t2', T, true, { isSidechain: true }))
+  s = scan.withAgentsForTest(base, {}, {})
+  assert.equal(s.days['2026-08-01'].edits, 0)
+  rw.keepLedger(file, rw.chatDays([s]))
+  assert.equal(kept(file, '2026-08-01')[0].edits, 0)
+}))
+
+test('waiting edits from a damaged summary are read as dates or not at all', () => {
+  const days = rw.dayTotals([chat('a', { '2026-08-01': { messages: 1, edits: 2 } },
+    { _pend: JSON.parse('{"__proto__": ["f", "edit", "2026-08-01"], "t:a": ["f", "edit", "junk"], "t:b": "x", "t:c": ["f", "edit", "2026-08-01"], "t:d": ["f", "edit", "2026-08-01"], "t:e": ["f", "edit", "2026-08-01"]}') })])
+  assert.equal(days['2026-08-01'].edits, 0)               // never below none
+  assert.equal(rw.dayTotals([chat('b', { '2026-08-01': { edits: 2 } }, { _pend: 'junk' })])['2026-08-01'].edits, 2)
+})
