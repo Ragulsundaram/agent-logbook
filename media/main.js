@@ -3406,7 +3406,8 @@ $('#shotcopy').onclick = () => {
 // ---------------------------------------------------------------- rewind card
 // From 1 December to 15 January a quiet card at the top of the list plays the
 // year's Rewind. Hiding it hides it until next December. Not on the board or in
-// a one-chat tab, which have no list to sit above.
+// a one-chat tab, which have no list to sit above. It sits in the list's own bar,
+// so an open chat, or one still starting, hides it with the rest of the list.
 function paintRewindCard (year) {
   const host = $('#rewindcard')
   // told again every few hours: an unchanged card is left as it is, keeping focus and hover
@@ -3423,7 +3424,7 @@ function paintRewindCard (year) {
   const play = el('span', 'rwplay')
   play.append(markSvg('M8 5.1c0-.8.9-1.3 1.5-.9l9 6.9c.6.4.6 1.4 0 1.8l-9 6.9c-.6.5-1.5 0-1.5-.8V5.1z', '0 0 24 24', 'currentColor'))
   go.append(markSvg(CLAUDE_PATH, '0 0 100 100', '#D97757'), txt, play)
-  go.onclick = () => send({ type: 'rewind' })
+  go.onclick = () => send({ type: 'rewind', year })
   const hide = el('button', 'rwhide')
   hide.type = 'button'
   hide.title = 'Hide until next year'

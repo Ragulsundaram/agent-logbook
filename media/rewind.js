@@ -79,7 +79,13 @@ const TYPES = {
 const typeOf = d => (Object.hasOwn(TYPES, d.type) ? TYPES[d.type] : TYPES.steady)
 
 // ---------- Visual builders ----------
-const squares = (n, cols, total) => `<div class="sq" style="grid-template-columns:repeat(${cols},1fr)">${Array.from({ length: total }, (_, i) => `<i class="${i < n ? '' : 'e'}" style="--i:${i}"></i>`).join('')}</div>`
+// square cells 10px apart: with many rows they get smaller, so the grid stays 460px tall at most and
+// clear of the footer under it
+const squares = (n, cols, total) => {
+  const rows = Math.max(1, Math.ceil(total / cols))
+  const most = Math.floor((460 - (rows - 1) * 10) / rows * cols + (cols - 1) * 10)
+  return `<div class="sq" style="grid-template-columns:repeat(${esc(cols)},1fr);max-width:${esc(most)}px">${Array.from({ length: total }, (_, i) => `<i class="${i < n ? '' : 'e'}" style="--i:${i}"></i>`).join('')}</div>`
+}
 // Landmark icons, both drawn by hand for Agent Logbook with one shared line weight
 const BURJ_H = 70, LINE = 1.6 * BURJ_H / 64 // Burj bars are 1.6 units in a 64-unit-tall box -> 1.75 px on screen
 // Eiffel Tower: drawn in a 30 x 46 box at 1:1 pixels, so its stroke matches the Burj bars exactly
@@ -122,7 +128,7 @@ function landmarkWords (m) {
 function tall (m) {
   const items = [['Eiffel Tower', 330, eiffel()], ['Burj Khalifa', 828, burj(BURJ_H)], ['Your stack', m, claude(40)]]
   const top = Math.max(m, 828)
-  return `<div class="tall">${items.map(([, h, icon]) => `<div><span class="lm" aria-hidden="true">${icon}</span><b>${esc(heightWords(h))}</b><i style="height:${Math.max(0.5, h / top * 74)}%"></i></div>`).join('')}</div>
+  return `<div class="tall">${items.map(([, h, icon]) => `<div><span class="lm" aria-hidden="true">${icon}</span><b>${esc(heightWords(h))}</b><i style="height:${esc(Math.max(0.5, h / top * 74))}%"></i></div>`).join('')}</div>
     <div class="tall-x">${items.map(([n]) => `<span>${n}</span>`).join('')}</div>`
 }
 function tree () {
@@ -138,7 +144,7 @@ function tree () {
 }
 function hourBars (d) {
   const mx = Math.max(1, ...d.hours24)
-  return `<div class="bars">${d.hours24.map((v, h) => `<i class="${h === d.peakHour ? 'pk' : ''}" data-l="${hourWord(h)} ${ampm(h)} &middot; ${fmt(v)} msgs" style="--i:${h};height:${Math.max(1, v / mx * 88)}%"></i>`).join('')}</div>
+  return `<div class="bars">${d.hours24.map((v, h) => `<i class="${h === d.peakHour ? 'pk' : ''}" data-l="${hourWord(h)} ${ampm(h)} &middot; ${esc(fmt(v))} msgs" style="--i:${h};height:${esc(Math.max(1, v / mx * 88))}%"></i>`).join('')}</div>
   <div class="bx">${d.hours24.map((_, h) => `<span>${h % 3 === 0 ? hourShort(h) : ''}</span>`).join('')}</div>`
 }
 /** Every day from the first active one to the last, week by week, brighter for more messages. */
@@ -177,7 +183,8 @@ function calendar (d) {
 
 // ---------- Slides ----------
 let D = null, SLIDES = [], CUR = 0, STORY = 0
-const count = (n, dec = 0) => `<span data-to="${Number(n) || 0}" data-dec="${dec}">${dec ? n.toFixed(dec) : fmt(n)}</span>`
+// markup around a figure: the figure itself is text, escaped like any other
+const count = (n, dec = 0) => `<span data-to="${esc(Number(n) || 0)}" data-dec="${esc(dec)}">${esc(dec ? Number(n).toFixed(dec) : fmt(n))}</span>`
 // a long figure steps down in size so it stays in its column ("$10,676" fits, "$120,400" would not)
 const numStyle = shown => { const n = String(shown).length; return n <= 7 ? '' : ` style="font-size:${n === 8 ? 124 : 104}px"` }
 const tb = (icon, title, num, ctx, def, shown = '') => `
@@ -193,7 +200,7 @@ function frame (cls, body, foot = '', opts = {}) {
   const ctl = all ? `<button data-act="close" aria-label="Close Rewind">${I.x(16)}</button>`
     : `<button data-act="pause" aria-label="${paused ? 'Play' : 'Pause'}">${paused ? I.play(16) : I.pause(16)}</button><button data-act="skip" aria-label="Skip to the share card">${I.skip(16)}</button><button data-act="close" aria-label="Close Rewind">${I.x(16)}</button>`
   return `<div class="slide ${cls}">
-    <div class="hdr"><span class="wm">${claude(14)} Rewind ${D.year}</span><div class="prog">${prog}</div><span class="ctl">${ctl}</span></div>
+    <div class="hdr"><span class="wm">${claude(14)} Rewind ${esc(D.year)}</span><div class="prog">${prog}</div><span class="ctl">${ctl}</span></div>
     ${body}
     <div class="ft"><span>${foot}</span>${CUR < SLIDES.length - 1 ? '<span class="nx">Click or <kbd>&rarr;</kbd> for next</span>' : '<span></span>'}</div>
   </div>`
@@ -236,23 +243,23 @@ function slideHtml (s) {
     case 'empty':
       return frame(s.cls, `<div class="body1">
         <div class="ttl rise" style="gap:12px">${claude(30)}<h2 style="margin-left:6px">Claude Code &amp; Codex</h2></div>
-        <div class="num rise d1" style="font-size:270px;margin:18px 0 8px">${d.year}</div>
+        <div class="num rise d1" style="font-size:270px;margin:18px 0 8px">${esc(d.year)}</div>
         <div class="ctx rise d2" style="font-size:34px">Nothing to <em>rewind</em> yet.</div>
-        <div class="def rise d3" style="font-size:15px">No Claude Code or Codex chats from ${d.year} are on this computer.</div></div>`,
+        <div class="def rise d3" style="font-size:15px">No Claude Code or Codex chats from ${esc(d.year)} are on this computer.</div></div>`,
       `<span class="lk">${I.laptop(14)} read on your computer, nothing uploaded</span>`, s)
     case 'opener':
       return frame(s.cls, `<div class="body1">
         <div class="ttl rise" style="gap:12px">${claude(30)}<span style="color:var(--mute);font:500 20px var(--sans)">+</span><span style="color:var(--paper);display:flex">${openai(28)}</span><h2 style="margin-left:6px">Claude Code &amp; Codex</h2></div>
-        <div class="num rise d1" style="font-size:270px;margin:18px 0 8px">${d.year}</div>
+        <div class="num rise d1" style="font-size:270px;margin:18px 0 8px">${esc(d.year)}</div>
         <div class="ctx rise d2" style="font-size:34px">Your year, <em>rewound.</em></div>
-        <div class="def rise d3" style="font-size:15px">since ${shortDate(d.since)} &middot; ${fmt(d.activeDays)} active ${d.activeDays === 1 ? 'day' : 'days'} on this computer</div></div>`,
+        <div class="def rise d3" style="font-size:15px">since ${esc(shortDate(d.since))} &middot; ${esc(fmt(d.activeDays))} active ${d.activeDays === 1 ? 'day' : 'days'} on this computer</div></div>`,
       `<span class="lk">${I.laptop(14)} read on your computer, nothing uploaded</span>`, s)
     case 'chats': {
       const perDay = d.activeDays ? d.chats / d.activeDays : 0
       // "one every 1 days" reads wrong: from there on it is so many a day
       const every = perDay ? Math.round(1 / perDay) : 0
       const pace = !d.chats ? 'All of it in older chats.'
-        : `That is <em>${every <= 1 ? perDay.toFixed(1) + ' a day' : `one every ${fmt(every)} days`}.</em>`
+        : `That is <em>${esc(every <= 1 ? perDay.toFixed(1) + ' a day' : `one every ${fmt(every)} days`)}.</em>`
       return frame(s.cls, `<div class="body2">
         ${tb(I.chat, 'Chats you started', count(d.chats), pace, `Chats you opened in Claude Code${d.codexChats ? ' or Codex' : ''}. Agent threads are counted separately.`, fmt(d.chats))}
         <div class="tiles">
@@ -269,23 +276,23 @@ function slideHtml (s) {
       const n = Math.round(workdays / per)
       const num = hours >= 10 ? count(Math.round(hours)) : count(hours, 1)
       return frame(s.cls, `<div class="body2">
-        ${tb(I.clock, 'Hours with agents', `${num}<small>hours</small>`, workdays >= 1 ? `That is <em>${fmt(workdays)} full ${workdays === 1 ? 'workday' : 'workdays'}.</em>` : 'That is <em>under one workday.</em>', 'Time a chat was actively working. Idle gaps are not counted.')}
+        ${tb(I.clock, 'Hours with agents', `${num}<small>hours</small>`, workdays >= 1 ? `That is <em>${esc(fmt(workdays))} full ${workdays === 1 ? 'workday' : 'workdays'}.</em>` : 'That is <em>under one workday.</em>', 'Time a chat was actively working. Idle gaps are not counted.')}
         <div class="vis"><div class="vcap"><span>Your hours, as 8-hour workdays</span></div>
           ${squares(n, 10, Math.max(n, 1))}
-          <div class="vleg"><span><i class="sw2" style="background:var(--clay)"></i>1 square = ${per === 1 ? '1 workday (8 hours)' : `${per} workdays (${per * 8} hours)`}</span></div></div></div>`, '', s)
+          <div class="vleg"><span><i class="sw2" style="background:var(--clay)"></i>1 square = ${per === 1 ? '1 workday (8 hours)' : esc(`${per} workdays (${per * 8} hours)`)}</span></div></div></div>`, '', s)
     }
     case 'tokens': {
       const [v, dec, word] = bigCount(d.tokens)
       return frame(s.cls, `<div class="body2">
-        ${tb(I.text, 'Tokens read and written', `${count(v, dec)}${word ? `<small>${word}</small>` : ''}`, `Printed, a stack <em>${heightWords(d.paperM)} tall.</em>`, 'Every word your agents read or wrote. Printed at 500 words a page, 0.1 mm per sheet.')}
+        ${tb(I.text, 'Tokens read and written', `${count(v, dec)}${word ? `<small>${word}</small>` : ''}`, `Printed, a stack <em>${esc(heightWords(d.paperM))} tall.</em>`, 'Every word your agents read or wrote. Printed at 500 words a page, 0.1 mm per sheet.')}
         <div class="vis"><div class="vcap"><span>Your tokens as a stack of paper, by height</span></div>${tall(d.paperM)}
-          <div class="vleg"><span><i class="sw2" style="background:var(--clay)"></i>${landmarkWords(d.paperM)}</span></div></div></div>`, '', s)
+          <div class="vleg"><span><i class="sw2" style="background:var(--clay)"></i>${esc(landmarkWords(d.paperM))}</span></div></div></div>`, '', s)
     }
     case 'agents': {
       const per = d.chats ? d.agents / d.chats : 0
       const every = per ? Math.round(1 / per) : 0
       const ctx = !d.chats ? 'Started from older chats.'
-        : per >= 1 || every <= 1 ? `<em>${per.toFixed(1)} helpers</em> for every chat.` : `<em>One helper</em> for every ${fmt(every)} chats.`
+        : per >= 1 || every <= 1 ? `<em>${esc(per.toFixed(1))} helpers</em> for every chat.` : `<em>One helper</em> for every ${esc(fmt(every))} chats.`
       return frame(s.cls, `<div class="body2">
         ${tb(I.agents, 'Agents your chats started', count(d.agents), ctx, 'Sub-agents a chat launched to research, test or build in parallel.', fmt(d.agents))}
         <div class="vis" style="align-items:center">${tree()}
@@ -293,23 +300,23 @@ function slideHtml (s) {
     }
     case 'hour':
       return frame(s.cls, `<div class="body2" style="grid-template-columns:380px 1fr">
-        ${tb(I.sun, 'Your busiest hour', `${hourWord(d.peakHour)}<small>${ampm(d.peakHour)}</small>`, d.peakWeekday >= 0 ? `Mostly on <em>${WEEKDAYS_LONG[d.peakWeekday]}.</em>` : '', 'When your chats were busiest, in your local time.')}
-        <div class="vis"><div class="vcap"><span>Messages, by hour of day</span><span>all of ${d.year}</span></div>${hourBars(d)}</div></div>`, '', s)
+        ${tb(I.sun, 'Your busiest hour', `${esc(hourWord(d.peakHour))}<small>${esc(ampm(d.peakHour))}</small>`, d.peakWeekday >= 0 ? `Mostly on <em>${esc(WEEKDAYS_LONG[d.peakWeekday])}.</em>` : '', 'When your chats were busiest, in your local time.')}
+        <div class="vis"><div class="vcap"><span>Messages, by hour of day</span><span>all of ${esc(d.year)}</span></div>${hourBars(d)}</div></div>`, '', s)
     case 'streak': {
       const days = d.streak.days
       return frame(s.cls, `<div class="body2" style="grid-template-columns:400px 1fr">
-        ${tb(I.flame, 'Longest streak', `${count(days)}<small>${days === 1 ? 'day' : 'days'}</small>`, `Biggest day: <em>${longDate(d.biggest.day)}</em>`, `${fmt(d.biggest.messages)} ${d.biggest.messages === 1 ? 'message' : 'messages'} that day.`)}
+        ${tb(I.flame, 'Longest streak', `${count(days)}<small>${days === 1 ? 'day' : 'days'}</small>`, `Biggest day: <em>${esc(longDate(d.biggest.day))}</em>`, `${esc(fmt(d.biggest.messages))} ${d.biggest.messages === 1 ? 'message' : 'messages'} that day.`)}
         <div class="vis"><div class="vcap"><span>Every day of your year</span><span>brighter = more messages</span></div>${calendar(d)}
-          <div class="vleg">${days > 1 ? `<span><i class="sw2" style="background:var(--clay)"></i>${fmt(days)}-day streak</span>` : ''}<span><i class="sw2" style="background:var(--clay);box-shadow:0 0 0 2px var(--ink),0 0 0 3px var(--clay)"></i>biggest day</span><span><i class="sw2" style="background:var(--soft)"></i>no chats</span></div></div></div>`, '', s)
+          <div class="vleg">${days > 1 ? `<span><i class="sw2" style="background:var(--clay)"></i>${esc(fmt(days))}-day streak</span>` : ''}<span><i class="sw2" style="background:var(--clay);box-shadow:0 0 0 2px var(--ink),0 0 0 3px var(--clay)"></i>biggest day</span><span><i class="sw2" style="background:var(--soft)"></i>no chats</span></div></div></div>`, '', s)
     }
     case 'models': {
       const top = d.models[0]
       const rows = d.models.slice(0, 6)
       const size = top.name.length > 14 ? 56 : top.name.length > 9 ? 70 : 84
       return frame(s.cls, `<div class="body2">
-        ${tb(I.cpu, 'Your top model', `<span style="display:inline-flex;gap:16px;align-items:center;font-size:${size}px;white-space:nowrap">${top.claude ? claude(76) : openai(70)}${esc(top.name)}</span>`, `Ran <em>${shareWords(top.share)}</em> of your work.`, 'Share of all tokens, by model.')}
+        ${tb(I.cpu, 'Your top model', `<span style="display:inline-flex;gap:16px;align-items:center;font-size:${size}px;white-space:nowrap">${top.claude ? claude(76) : openai(70)}${esc(top.name)}</span>`, `Ran <em>${esc(shareWords(top.share))}</em> of your work.`, 'Share of all tokens, by model.')}
         <div class="vis"><div class="vcap"><span>Share of tokens, by model</span></div>
-          ${rows.map((m, i) => `<div class="mrow ${i === 0 ? 'top' : ''}">${markFor(m.claude, 24)}<span class="nm" title="${esc(m.name)}">${esc(m.name)}</span><span class="tr"><i style="--i:${i};width:${m.share / top.share * 100}%"></i></span><span class="v">${pctText(m.share)}</span></div>`).join('')}</div></div>`, '', s)
+          ${rows.map((m, i) => `<div class="mrow ${i === 0 ? 'top' : ''}">${markFor(m.claude, 24)}<span class="nm" title="${esc(m.name)}">${esc(m.name)}</span><span class="tr"><i style="--i:${i};width:${esc(m.share / top.share * 100)}%"></i></span><span class="v">${esc(pctText(m.share))}</span></div>`).join('')}</div></div>`, '', s)
     }
     case 'tools':
       return frame(s.cls, `<div class="body1">
@@ -317,10 +324,10 @@ function slideHtml (s) {
         <div class="vs" style="margin-top:30px">
           <div>${claude(64)}<b>${count(d.claudeChats)}</b><span class="lb">Claude Code chats</span></div>
           <div><span style="color:var(--paper);display:flex">${openai(60)}</span><b>${count(d.codexChats)}</b><span class="lb">Codex chats</span></div></div>
-        <div class="meter"><i style="flex:${Number(d.claudeChats) || 0};background:var(--clay)"></i><i style="flex:${Number(d.codexChats) || 0};background:var(--paper)"></i></div>
+        <div class="meter"><i style="flex:${esc(Number(d.claudeChats) || 0)};background:var(--clay)"></i><i style="flex:${esc(Number(d.codexChats) || 0)};background:var(--paper)"></i></div>
         <div class="def">Split of the chats you started in each tool.</div></div>`, '', s)
     case 'memory': {
-      const card = (k, sub, c) => `<div><span class="k">${k}</span><span class="d">${sub}</span><span class="t">${esc(c.title)}</span><button class="o" data-open="${esc(c.id)}">Open chat</button></div>`
+      const card = (k, sub, c) => `<div><span class="k">${k}</span><span class="d">${esc(sub)}</span><span class="t">${esc(c.title)}</span><button class="o" data-open="${esc(c.id)}">Open chat</button></div>`
       // the same UTC date the year's days are counted by, so a first chat is never dated the year before
       const firstDay = c => longDate(new Date(c.firstTs).toISOString().slice(0, 10))
       return frame(s.cls, `<div class="body1">
@@ -340,20 +347,20 @@ function slideHtml (s) {
       return frame(s.cls, `<div class="body2">
         ${tb(I.coin, 'What your year was worth', `$${count(d.cost)}`, d.plan ? 'At API prices. <em>Your plan covered it.</em>' : 'At API <em>list prices.</em>', def, '$' + fmt(d.cost))}
         <div class="vis"><div class="vcap"><span>Value at API prices, by model</span></div>
-          ${rows.map(([m, v, c], i) => `<div class="mrow ${i === 0 ? 'top' : ''}" style="grid-template-columns:28px 130px 1fr 80px">${markFor(c, 24)}<span class="nm" title="${esc(m)}">${esc(m)}</span><span class="tr"><i style="--i:${i};width:${v / mx * 100}%"></i></span><span class="v">$${fmt(v)}</span></div>`).join('')}</div></div>`,
+          ${rows.map(([m, v, c], i) => `<div class="mrow ${i === 0 ? 'top' : ''}" style="grid-template-columns:28px 130px 1fr 80px">${markFor(c, 24)}<span class="nm" title="${esc(m)}">${esc(m)}</span><span class="tr"><i style="--i:${i};width:${esc(v / mx * 100)}%"></i></span><span class="v">$${esc(fmt(v))}</span></div>`).join('')}</div></div>`,
       lockNote('off the share card unless you turn it on'), s)
     }
     case 'type': {
       const [name, glyph] = typeOf(d)
       const per = d.chats ? d.agents / d.chats : 0
       const why = []
-      if (d.agents) why.push([I.agents, per >= 1 ? `You start <b>${per.toFixed(1)} agents</b> per chat` : `Your chats started <b>${fmt(d.agents)} ${d.agents === 1 ? 'agent' : 'agents'}</b>`])
-      if (d.streak.days > 1) why.push([I.flame, `You kept a <b>${fmt(d.streak.days)}-day</b> streak`])
-      if (d.peakHour >= 0) why.push([I.sun, `You peak at <b>${hourWord(d.peakHour)} ${ampm(d.peakHour)}</b>, ${d.peakWeekday === 0 || d.peakWeekday === 6 ? 'at weekends' : 'on weekdays'}`])
-      if (why.length < 3) why.push([I.chat, `You started <b>${fmt(d.chats)} ${d.chats === 1 ? 'chat' : 'chats'}</b>`])
+      if (d.agents) why.push([I.agents, per >= 1 ? `You start <b>${esc(per.toFixed(1))} agents</b> per chat` : `Your chats started <b>${esc(fmt(d.agents))} ${d.agents === 1 ? 'agent' : 'agents'}</b>`])
+      if (d.streak.days > 1) why.push([I.flame, `You kept a <b>${esc(fmt(d.streak.days))}-day</b> streak`])
+      if (d.peakHour >= 0) why.push([I.sun, `You peak at <b>${esc(hourWord(d.peakHour))} ${esc(ampm(d.peakHour))}</b>, ${d.peakWeekday === 0 || d.peakWeekday === 6 ? 'at weekends' : 'on weekdays'}`])
+      if (why.length < 3) why.push([I.chat, `You started <b>${esc(fmt(d.chats))} ${d.chats === 1 ? 'chat' : 'chats'}</b>`])
       return frame(s.cls, `<div class="typ">
         <div class="glyph rise">${glyph(150)}</div>
-        <div><div class="ttl rise d1"><h2 style="font-size:24px;color:var(--mute)">Your ${d.year} type</h2></div>
+        <div><div class="ttl rise d1"><h2 style="font-size:24px;color:var(--mute)">Your ${esc(d.year)} type</h2></div>
           <div class="tn rise d1">${name}</div>
           <div class="why">${why.slice(0, 3).map(([icon, t]) => `<div>${chip(icon, 20)}<span>${t}</span></div>`).join('')}</div></div></div>`, '', s)
     }
@@ -372,14 +379,14 @@ function slideHtml (s) {
     case 'keep': {
       const short = d.since > `${d.year}-01-07`
       return frame(s.cls, `<div class="body1 opt"><div style="max-width:780px">
-        <div class="ttl rise">${chip(I.cal)}<h2>Want the whole of ${d.year + 1}?</h2></div>
-        <div class="ctx rise d1" style="margin-top:16px">${short ? `Your history only went back to <em>${shortDate(d.since)}</em>, because Claude Code clears old chats.` : 'Claude Code clears chats <em>after 30 days</em> unless you change its settings.'}</div>
+        <div class="ttl rise">${chip(I.cal)}<h2>Want the whole of ${esc(d.year + 1)}?</h2></div>
+        <div class="ctx rise d1" style="margin-top:16px">${short ? `Your history only went back to <em>${esc(shortDate(d.since))}</em>, because Claude Code clears old chats.` : 'Claude Code clears chats <em>after 30 days</em> unless you change its settings.'}</div>
         <div class="list">
           <div>${chip(I.check, 20)}<span>Keep daily totals: tokens, chats, hours, models</span></div>
           <div>${chip(I.lock, 20)}<span>Never prompts, titles, files or projects</span></div>
           <div>${chip(I.shield, 20)}<span>Stays on this computer. Clear it any time.</span></div>
         </div>
-        <div class="ch rise d3" id="keepch">${KEPT_WORDS[d.choice] ? `<span class="done">${KEPT_WORDS[d.choice]}</span>` : '<button data-act="keep">Keep yearly totals</button><button data-act="nokeep">No thanks</button>'}</div>
+        <div class="ch rise d3" id="keepch" aria-live="polite">${keptWords(d.choice) ? `<span class="done">${esc(keptWords(d.choice))}</span>` : '<button data-act="keep">Keep yearly totals</button><button data-act="nokeep">No thanks</button>'}</div>
       </div></div>`, 'turn it off any time in Settings', s)
     }
   }
@@ -390,6 +397,7 @@ const KEPT_WORDS = {
   keep: 'Kept. Daily totals stay on this computer from now on; turn it off any time in Settings.',
   nokeep: 'No totals kept. You can turn this on later in Settings.',
 }
+const keptWords = c => (Object.hasOwn(KEPT_WORDS, c) ? KEPT_WORDS[c] : '')
 
 // ---------- Player ----------
 let timer = 0, left = 0, startedAt = 0, paused = false
@@ -425,10 +433,15 @@ function arm (ms) {
 function show (i) {
   CUR = Math.max(0, Math.min(SLIDES.length - 1, i))
   const s = SLIDES[CUR]
-  // a control that had keyboard focus keeps it on the new slide
-  const focused = app.contains(document.activeElement) ? document.activeElement.dataset.act : ''
+  // a control that had keyboard focus keeps it on the new slide; one the new slide does not
+  // have (Skip, on the share card) hands it to the slide's first action, or its first control
+  const had = app.contains(document.activeElement)
+  const focused = had ? document.activeElement.dataset.act : ''
   app.innerHTML = `<div class="stage${paused ? ' paused' : ''}">${slideHtml(s)}</div>`
-  if (focused) app.querySelector(`[data-act="${focused}"]`)?.focus()
+  if (had) {
+    const same = focused && app.querySelector(`[data-act="${CSS.escape(focused)}"]`)
+    ;(same || app.querySelector('.slide > :not(.hdr) button:not(:disabled)') || app.querySelector('.hdr button'))?.focus()
+  }
   document.body.classList.toggle('oat', s.cls === 's-oat')
   if (!STILL) countUp(app)
   if (s.kind === 'share') paintCard().catch(() => {})
@@ -492,7 +505,7 @@ const svgImage = (svg, color) => new Promise(resolve => {
 })
 
 /** The card's figures, in the order they are laid out. Numbers only, never a title or prompt. */
-function cardStats (d) {
+function cardStats (d, o) {
   const hours = d.activeMs / 3.6e6
   const [v, dec, word] = bigCount(d.tokens)
   const out = [
@@ -503,15 +516,17 @@ function cardStats (d) {
   if (d.tokens) out.push([I.text, word ? `${v.toFixed(dec).replace(/\.0$/, '')}${word[0].toUpperCase()}` : fmt(v), 'tokens'])
   if (d.peakHour >= 0) out.push([I.sun, `${hourWord(d.peakHour)} ${ampm(d.peakHour)}`, 'busiest hour'])
   out.push([I.flame, `${d.streak.days} ${d.streak.days === 1 ? 'day' : 'days'}`, 'streak'])
-  if (OPTS.value && d.cost > 0) out.push([I.coin, '$' + fmt(d.cost), 'at API prices'])
-  if (OPTS.project && d.topProject) out.push([I.book, d.topProject, 'top project'])
+  if (o.value && d.cost > 0) out.push([I.coin, '$' + fmt(d.cost), 'at API prices'])
+  if (o.project && d.topProject) out.push([I.book, d.topProject, 'top project'])
   return out
 }
 
 let CARD_SEQ = 0
 async function drawCard () {
-  const d = D
-  const story = OPTS.shape === 'story'
+  // the figures and the options as they are now: a toggle flipped while the
+  // images and fonts load does not change a card already being drawn
+  const d = D, o = { ...OPTS }
+  const story = o.shape === 'story'
   // a feed post is 4:5 (1080 x 1350), a story 9:16 (1080 x 1920); both are laid out 440 wide
   const CW = 440, CH = story ? 782 : 550, R = 1080 / 440
   const c = document.createElement('canvas')
@@ -539,7 +554,7 @@ async function drawCard () {
     return s + '…'
   }
 
-  const stats = cardStats(d)
+  const stats = cardStats(d, o)
   const [typeName, typeGlyph] = typeOf(d)
   const top = d.models[0]
   const imgs = await Promise.all([
@@ -636,7 +651,7 @@ async function drawCard () {
   x.fillStyle = INK; rrect(P, barTop, CW - P * 2, 54, 12); x.fill()
   if (imgs[0]) x.drawImage(imgs[0], P + 14, barTop + 13, 28, 28)
   text(typeName, P + 52, barTop + 34, `italic 400 22px ${SERIF}`, PAPER)
-  if (OPTS.model && top) {
+  if (o.model && top) {
     x.globalAlpha = 0.8
     const mw = text(clip(top.name, `11px ${MONO}`, 120), CW - P - 14, barTop + 31, `11px ${MONO}`, PAPER, 'right', 0.4)
     if (imgs[1]) x.drawImage(imgs[1], CW - P - 14 - mw - 20, barTop + 20, 14, 14)
@@ -678,9 +693,15 @@ window.addEventListener('message', e => {
     fit()
     show(m.at === 'card' ? Math.max(0, SLIDES.findIndex(s => s.kind === 'share')) : 0)
   } else if (m.type === 'rewindTotals' && D) {
-    D.choice = m.on ? 'keep' : 'nokeep'
     const ch = document.getElementById('keepch')
-    if (ch) ch.innerHTML = `<span class="done">${KEPT_WORDS[D.choice]}</span>`
+    // not saved: both answers stay, to try again
+    if (!m.ok) { ch?.querySelectorAll('button').forEach(b => { b.disabled = false }); return }
+    D.choice = m.on ? 'keep' : 'nokeep'
+    if (!ch) return
+    const done = document.createElement('span')
+    done.className = 'done'
+    done.textContent = keptWords(D.choice)
+    ch.replaceChildren(done)
   }
 })
 send({ type: 'rewindReady' })

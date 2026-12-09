@@ -76,13 +76,14 @@ button { font: inherit; cursor: pointer }
 .bar { padding: 8px; display: flex; flex-direction: column; gap: 8px;
   border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border) }
 
-/* Rewind card: oat on any theme, as on the Rewind itself; the hide button shows on hover */
-#rewindcard { position: relative; margin: 8px 8px 0 }
+/* Rewind card: oat on any theme, as on the Rewind itself. Play and Hide sit side by side,
+   so neither covers the other, and Hide is always there to find */
+#rewindcard { display: flex; align-items: center; border-radius: 8px; background: #E2D9C8; color: #141413 }
 #rewindcard[hidden] { display: none }
-#rewindcard .rwgo { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left;
-  border: 0; border-radius: 8px; padding: 10px 10px 10px 12px; background: #E2D9C8; color: #141413; cursor: pointer;
+#rewindcard .rwgo { display: flex; gap: 10px; align-items: center; flex: 1; min-width: 0; text-align: left;
+  border: 0; border-radius: 8px; padding: 10px 6px 10px 12px; background: none; color: inherit; cursor: pointer;
   font: 13px ui-sans-serif, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif }
-#rewindcard .rwgo:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px }
+#rewindcard button:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px }
 #rewindcard .rwgo > svg { width: 22px; height: 22px; flex: none }
 #rewindcard .rwtxt { flex: 1; line-height: 1.25; min-width: 0 }
 #rewindcard .rwtxt b { display: block; font-size: 13px; font-weight: 600 }
@@ -90,10 +91,10 @@ button { font: inherit; cursor: pointer }
 #rewindcard .rwplay { width: 26px; height: 26px; border-radius: 50%; background: #D97757; color: #141413;
   display: grid; place-items: center; flex: none }
 #rewindcard .rwplay svg { width: 12px; height: 12px }
-#rewindcard .rwhide { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%;
-  border: 0; padding: 0; display: grid; place-items: center; cursor: pointer; opacity: 0;
-  background: #141413; color: #E2D9C8 }
-#rewindcard:hover .rwhide, #rewindcard .rwhide:focus-visible { opacity: 1 }
+#rewindcard .rwhide { flex: none; width: 24px; height: 24px; margin-right: 6px; border-radius: 50%;
+  border: 0; padding: 0; display: grid; place-items: center; cursor: pointer;
+  background: none; color: #141413; opacity: .55 }
+#rewindcard .rwhide:hover, #rewindcard .rwhide:focus-visible { opacity: 1; background: rgba(20,20,19,.1) }
 #rewindcard .rwhide svg { width: 10px; height: 10px; stroke: currentColor; fill: none; stroke-width: 2.4 }
 input[type=search] {
   width: 100%; padding: 4px 8px; border-radius: 4px;

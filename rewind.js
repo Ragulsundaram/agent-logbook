@@ -4,6 +4,7 @@
 // summaries. The ledger file is the only thing it reads or writes itself.
 const fs = require('node:fs')
 const path = require('node:path')
+const crypto = require('node:crypto')
 const { writePrivate, mkdirPrivate, prettyModel } = require('./scan')
 
 const DAY_MS = 864e5
@@ -23,8 +24,19 @@ function rewindSeason (now = new Date()) {
 /** The year Rewind plays when asked for outright: the season's, otherwise this year so far. */
 const rewindYear = (now = new Date()) => rewindSeason(now) || now.getFullYear()
 
+/**
+ * The year a button asks for, when it is one Rewind can play: a button plays the
+ * year it names, even once the season has turned while it sat open. A year still
+ * to come, or anything that is not a year, plays the usual one.
+ */
+function playYear (year, now = new Date()) {
+  const y = Number(year)
+  return Number.isInteger(y) && y >= 2000 && y <= now.getFullYear() ? y : rewindYear(now)
+}
+
 const emptyDay = () => ({ messages: 0, tokens: 0, cost: 0, activeMs: 0, edits: 0,
   chats: 0, claudeChats: 0, codexChats: 0, agents: 0, hours: {}, models: {} })
+const COUNTS = ['messages', 'tokens', 'cost', 'activeMs', 'edits', 'chats', 'claudeChats', 'codexChats', 'agents']
 // The UTC date of a moment, or '' for one that is not a valid time
 const dayOf = ts => { const t = new Date(ts); return Number.isFinite(t.getTime()) ? t.toISOString().slice(0, 10) : '' }
 // Every count here is added up from summaries or a file on disk, so each one is
@@ -36,17 +48,28 @@ const isDay = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && dayOf(Date.parse(d)) === d
 const isHour = h => /^([01]?\d|2[0-3])$/.test(h)
 const isName = m => typeof m === 'string' && m.length < 100 && m !== '__proto__'
 
+// A chat is kept under a short one-way key made from its id: enough to tell one
+// chat's days from another's, and never its title, folder or text.
+const chatKey = s => crypto.createHash('sha256').update(`${s.provider === 'codex' ? 'codex' : 'claude'}:${s.id}`).digest('hex').slice(0, 16)
+const isKey = k => /^[0-9a-f]{16}$/.test(k)
+
 /**
- * Every day's totals across all chats, keyed by date. The day keys are the
+ * Each chat's own totals, by day and then by chat key. The day keys are the
  * scanner's own (UTC dates), so the numbers agree with the dashboard; the hours
  * inside a day are the scanner's too, which are local, so the busiest hour reads
  * in the user's own time. A chat is counted on the day it started; its agents on
- * the day each one started.
+ * the day each one started. Every summary the scanner keeps has an id; one
+ * without cannot be told apart from another, so it is left out.
  */
-function dayTotals (sessions) {
+function chatDays (sessions) {
   const days = {}
-  const at = d => (Object.hasOwn(days, d) ? days[d] : (days[d] = emptyDay()))
   for (const s of sessions || []) {
+    if (!s || typeof s.id !== 'string' || !s.id) continue
+    const key = chatKey(s)
+    const at = d => {
+      const day = Object.hasOwn(days, d) ? days[d] : (days[d] = {})
+      return Object.hasOwn(day, key) ? day[key] : (day[key] = emptyDay())
+    }
     for (const [d, b] of Object.entries(s.days || {})) {
       if (!isDay(d) || !b) continue
       const t = at(d)
@@ -65,22 +88,43 @@ function dayTotals (sessions) {
     const started = dayOf(s.firstTs)
     if (s.firstTs && started) {
       const t = at(started)
-      t.chats++
-      if (s.provider === 'codex') t.codexChats++; else t.claudeChats++
+      t.chats = 1
+      if (s.provider === 'codex') t.codexChats = 1; else t.claudeChats = 1
     }
     for (const [d, n] of Object.entries(s.agentDays || {})) if (isDay(d)) at(d).agents += num(n)
   }
   return days
 }
 
-// A day kept in the ledger stands in for the transcripts' own figure once those
-// have been cleared: whichever saw more of the day wins.
+/** Every day's totals across all chats, keyed by date, from each chat's own (chatDays). */
+function sumDays (byChat) {
+  const days = {}
+  for (const [d, chats] of Object.entries(byChat || {})) {
+    const t = days[d] = emptyDay()
+    for (const c of Object.values(chats)) {
+      for (const k of COUNTS) t[k] += c[k]
+      for (const [h, n] of Object.entries(c.hours)) t.hours[h] = (t.hours[h] || 0) + n
+      for (const [m, v] of Object.entries(c.models)) {
+        const acc = Object.hasOwn(t.models, m) ? t.models[m] : (t.models[m] = { tokens: 0, cost: 0 })
+        acc.tokens += v.tokens; acc.cost += v.cost
+      }
+    }
+  }
+  return days
+}
+
+/** Every day's totals across all chats, keyed by date. */
+const dayTotals = sessions => sumDays(chatDays(sessions))
+
+// A chat's day kept in the ledger stands in for the transcript's own once that
+// has been cleared or cut short: whichever saw more of that chat's day wins. Kept
+// chat by chat, so a cleared chat stays counted while the others go on growing.
 const fuller = (a, b) => (a.messages !== b.messages ? a.messages > b.messages : a.tokens >= b.tokens)
 
-// The ledger is a file on disk, so each kept day is rebuilt from numbers only
+// The ledger is a file on disk, so each kept chat's day is rebuilt from numbers only
 function cleanDay (v) {
   const out = emptyDay()
-  for (const k of ['messages', 'tokens', 'cost', 'activeMs', 'edits', 'chats', 'claudeChats', 'codexChats', 'agents']) out[k] = num(v[k])
+  for (const k of COUNTS) out[k] = num(v[k])
   for (const [h, n] of Object.entries(v.hours || {})) if (isHour(h)) out.hours[Number(h)] = num(n)
   for (const [m, u] of Object.entries(v.models || {})) {
     if (u && typeof u === 'object' && isName(m)) out.models[m] = { tokens: num(u.tokens), cost: num(u.cost) }
@@ -88,42 +132,51 @@ function cleanDay (v) {
   return out
 }
 
-/** The transcripts' days with the ledger's filled in where it saw more. Neither input is changed. */
-function mergeLedger (days, ledger) {
-  const out = { ...days }
-  for (const [d, v] of Object.entries(ledger || {})) {
-    if (!isDay(d) || !v || typeof v !== 'object') continue
-    const kept = cleanDay(v)
-    if (!Object.hasOwn(out, d) || fuller(kept, out[d])) out[d] = kept
+// in date and key order, so the same days always write the same file
+const sorted = o => Object.fromEntries(Object.entries(o).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+
+/** Each chat's days (chatDays) with the ledger's filled in where it saw more. Neither input is changed. */
+function mergeLedger (byChat, ledger) {
+  const out = {}
+  for (const [d, chats] of Object.entries(byChat || {})) out[d] = { ...chats }
+  for (const [d, chats] of Object.entries(ledger || {})) {
+    if (!isDay(d) || !chats || typeof chats !== 'object' || Array.isArray(chats)) continue
+    for (const [k, v] of Object.entries(chats)) {
+      if (!isKey(k) || !v || typeof v !== 'object') continue
+      const day = Object.hasOwn(out, d) ? out[d] : (out[d] = {})
+      const kept = cleanDay(v)
+      if (!Object.hasOwn(day, k) || fuller(kept, day[k])) day[k] = kept
+    }
   }
-  // in date order, so the same days always write the same file
-  return Object.fromEntries(Object.entries(out).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+  for (const d of Object.keys(out)) out[d] = sorted(out[d])
+  return sorted(out)
 }
 
-/** The days kept in a totals file: {} when there is no file yet, null when it is there but cannot be read. */
+/** The chats' days kept in a totals file: {} when there is no file yet, null when it is there but cannot be read. */
 function readLedger (file) {
   let text
   try { text = fs.readFileSync(file, 'utf8') } catch (err) { return err.code === 'ENOENT' ? {} : null }
   try {
     const raw = JSON.parse(text)
-    return raw && raw.v === 1 && raw.days && typeof raw.days === 'object' && !Array.isArray(raw.days) ? raw.days : null
+    return raw && raw.v === 2 && raw.days && typeof raw.days === 'object' && !Array.isArray(raw.days) ? raw.days : null
   } catch { return null }
 }
 
 /**
- * Fold the transcripts' days into the totals file and return the two merged, or
- * null when the file is there but cannot be read: it is then left as it is, since
- * writing over it would lose the days only it still has. The write goes through a
- * temporary file renamed into place, so two editor windows writing at once never
- * leave half a file, and a write that fails takes its temporary file with it. A
- * symbolic link at the path is replaced, never written through.
+ * Fold each chat's days (chatDays) into the totals file and return the day
+ * totals of the two merged, or null when the file is there but cannot be read:
+ * it is then left as it is, since writing over it would lose the days only it
+ * still has. The write goes through a temporary file renamed into place, so two
+ * editor windows writing at once never leave half a file, and a write that fails
+ * takes its temporary file with it. A symbolic link at the path is replaced,
+ * never written through.
  */
-function keepLedger (file, days) {
+function keepLedger (file, byChat) {
   const before = readLedger(file)
   if (!before) return null
-  const merged = mergeLedger(days, before)
-  const text = JSON.stringify({ v: 1, days: merged })
-  if (text === JSON.stringify({ v: 1, days: before })) return merged
+  const merged = mergeLedger(byChat, before)
+  const text = JSON.stringify({ v: 2, days: merged })
+  if (text === JSON.stringify({ v: 2, days: before })) return sumDays(merged)
   const tmp = `${file}.${process.pid}.tmp`
   try {
     mkdirPrivate(path.dirname(file))
@@ -132,7 +185,7 @@ function keepLedger (file, days) {
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
   }
-  return merged
+  return sumDays(merged)
 }
 
 /** Delete the totals file, and any temporary copy a write cut short left beside it. A directory there is left alone. */
@@ -252,7 +305,8 @@ function rewindStats ({ sessions = [], days = {}, year, projectName = p => p || 
       if (b && d.startsWith(prefix)) { tokens += num(b.tokens); messages += num(b.messages) }
     }
     const started = !!s.firstTs && dayOf(s.firstTs).startsWith(prefix)
-    if (!tokens && !started) continue
+    // a chat that ran on from last year counts on this year's messages, also when none of them carried tokens
+    if (!tokens && !messages && !started) continue
     const name = projectName(s.cwd)
     projects.set(name, (projects.get(name) || 0) + tokens)
     const pick = { id: s.id, title: s.title || '(untitled)', firstTs: s.firstTs || 0, messages }
@@ -269,5 +323,5 @@ function rewindStats ({ sessions = [], days = {}, year, projectName = p => p || 
 /** How tall the year's tokens would stand printed: ~0.75 words a token, 500 words a page, 0.1 mm a sheet. */
 const paperMetres = tokens => tokens * 0.75 / 500 * 1e-4
 
-module.exports = { rewindSeason, rewindYear, dayTotals, mergeLedger, readLedger, keepLedger, dropLedger,
+module.exports = { rewindSeason, rewindYear, playYear, chatDays, sumDays, dayTotals, mergeLedger, readLedger, keepLedger, dropLedger,
   longestStreak, peakHour, bothTools, coderType, rewindStats, paperMetres }

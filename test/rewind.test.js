@@ -29,6 +29,14 @@ test('asked for outside the season, Rewind plays this year so far', () => {
   assert.equal(rw.rewindYear(new Date(2027, 1, 1)), 2027)
 })
 
+test('a button plays the year it names, once the season has turned too, and nothing else', () => {
+  const after = new Date(2027, 0, 16)
+  assert.equal(rw.playYear(2026, after), 2026)           // named before the season ended
+  assert.equal(rw.playYear('2026', after), 2026)
+  assert.equal(rw.playYear(2028, after), 2027)           // a year still to come
+  for (const bad of [undefined, null, 0, 1999, 2026.5, 'x', '__proto__', {}]) assert.equal(rw.playYear(bad, after), 2027, String(bad))
+})
+
 test('the longest streak is the longest run of days in a row, wherever it sits', () => {
   assert.deepEqual(rw.longestStreak([]), { days: 0, from: '', to: '' })
   assert.deepEqual(rw.longestStreak(['2026-03-01']), { days: 1, from: '2026-03-01', to: '2026-03-01' })
@@ -109,6 +117,17 @@ test('the first and longest chats come from the year asked for', () => {
   assert.equal(st.longest.id, 'long')
 })
 
+test('a chat from last year that ran on can be the longest on its messages alone', () => {
+  // a Codex chat can report messages on a day without any tokens
+  const st = stats([
+    chat('ranon', { '2025-12-30': { messages: 3 }, '2026-01-04': { messages: 50 } }, { provider: 'codex' }),
+    chat('new', { '2026-02-01': { messages: 2, tokens: 10 } }),
+  ])
+  assert.equal(st.longest.id, 'ranon')
+  assert.equal(st.longest.messages, 50)
+  assert.equal(st.first.id, 'new')                      // it did not start this year
+})
+
 test('a year without chats has nothing to show, not zeros dressed as findings', () => {
   const st = stats([chat('a', { '2025-05-01': { messages: 4 } })])
   assert.equal(st.chats, 0)
@@ -119,34 +138,63 @@ test('a year without chats has nothing to show, not zeros dressed as findings', 
   assert.equal(st.since, '')
 })
 
-test('kept totals fill in a day only when they saw more of it than the transcripts still do', () => {
-  const days = rw.dayTotals([chat('a', { '2026-08-01': { messages: 5, tokens: 50 } })])
+// the key a chat's days are kept under: never the id itself
+const keyOf = (id, provider = 'claude') => Object.keys(rw.chatDays([chat(id, { '2026-01-01': { messages: 1 } }, { provider })])['2026-01-01'])[0]
+
+test('kept totals fill in a chat\'s day only when they saw more of it than its transcript still does', () => {
+  const byChat = rw.chatDays([chat('a', { '2026-08-01': { messages: 5, tokens: 50 } })])
   const ledger = {
-    '2026-08-01': { messages: 3, tokens: 30 },          // the transcripts now see more: they win
-    '2026-07-01': { messages: 7, tokens: 70, chats: 1 }, // a day whose chats were cleared
+    '2026-08-01': { [keyOf('a')]: { messages: 3, tokens: 30 } },    // the transcript now sees more: it wins
+    '2026-07-01': { [keyOf('z')]: { messages: 7, tokens: 70, chats: 1 } }, // a chat that was cleared
   }
-  const merged = rw.mergeLedger(days, ledger)
-  assert.equal(merged['2026-08-01'].messages, 5)
-  assert.equal(merged['2026-07-01'].messages, 7)
-  assert.equal(days['2026-07-01'], undefined)           // the input is left alone
-  assert.equal(rw.rewindStats({ days: merged, year: 2026 }).chats, 2)
+  const merged = rw.mergeLedger(byChat, ledger)
+  const days = rw.sumDays(merged)
+  assert.equal(days['2026-08-01'].messages, 5)
+  assert.equal(days['2026-07-01'].messages, 7)
+  assert.equal(byChat['2026-07-01'], undefined)         // the input is left alone
+  assert.equal(rw.rewindStats({ days, year: 2026 }).chats, 2)
+})
+
+test('a cleared chat stays counted while another chat on the same day goes on growing', () => {
+  const both = rw.mergeLedger(rw.chatDays([
+    chat('a', { '2026-08-01': { messages: 5, tokens: 50 } }),
+    chat('b', { '2026-08-01': { messages: 5, tokens: 50 } }),
+  ]), {})
+  // a is cleared, and b grows past the two of them together
+  const later = rw.sumDays(rw.mergeLedger(rw.chatDays([chat('b', { '2026-08-01': { messages: 11, tokens: 110 } })]), both))
+  assert.equal(later['2026-08-01'].messages, 16)
+  assert.equal(later['2026-08-01'].tokens, 160)
+  assert.equal(later['2026-08-01'].chats, 2)
+})
+
+test('chats are kept apart by provider and id, under a key that is not the id', () => {
+  assert.match(keyOf('a'), /^[0-9a-f]{16}$/)
+  assert.notEqual(keyOf('a'), keyOf('a', 'codex'))
+  assert.notEqual(keyOf('a'), keyOf('b'))
+  assert.equal(keyOf('a'), keyOf('a'))
+  // a summary without an id cannot be told apart from another, and is left out
+  assert.deepEqual(rw.chatDays([{ days: { '2026-01-01': { messages: 4 } }, firstTs: Date.parse('2026-01-01T09:00:00Z') }, null]), {})
 })
 
 test('kept totals from a damaged file are read as numbers or not at all', () => {
+  const k = keyOf('a')
   const merged = rw.mergeLedger({}, {
-    'not-a-date': { messages: 5 },
+    'not-a-date': { [k]: { messages: 5 } },
     // read from JSON, so __proto__ is an ordinary key here, as it would be from the file
-    '2026-09-01': JSON.parse('{"messages": "12", "tokens": -4, "hours": {"13": "x", "30": 5, "9": 2}, "models": {"__proto__": {"tokens": 1}, "m": {"tokens": 2}}}'),
+    '2026-09-01': JSON.parse(`{"${k}": {"messages": "12", "tokens": -4, "hours": {"13": "x", "30": 5, "9": 2}, "models": {"__proto__": {"tokens": 1}, "m": {"tokens": 2}}},
+      "__proto__": {"messages": 9}, "a": {"messages": 9}, "${keyOf('b')}": "junk"}`),
     '2026-09-02': 'junk',
+    '2026-09-03': [{ messages: 9 }],
   })
   assert.deepEqual(Object.keys(merged), ['2026-09-01'])
-  const d = merged['2026-09-01']
+  assert.deepEqual(Object.keys(merged['2026-09-01']), [k])
+  const d = merged['2026-09-01'][k]
   assert.equal(d.messages, 0)
   assert.equal(d.tokens, 0)
   assert.deepEqual(d.hours, { 9: 2, 13: 0 })
   assert.equal(Object.getPrototypeOf(d.models), Object.prototype)
   assert.deepEqual(Object.keys(d.models), ['m'])
-  const st = rw.rewindStats({ days: merged, year: 2026 })
+  const st = rw.rewindStats({ days: rw.sumDays(merged), year: 2026 })
   assert.equal(st.hours24[9], 2)
 })
 
@@ -200,17 +248,17 @@ function inTemp (fn) {
   try { return fn(dir, path.join(dir, 'kept', 'rewind-totals.json')) } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
 const leftovers = file => fs.readdirSync(path.dirname(file)).filter(n => n.endsWith('.tmp'))
-const sample = () => rw.dayTotals([chat('a', { '2026-08-01': { messages: 5, tokens: 50 } })])
+const sample = () => rw.chatDays([chat('a', { '2026-08-01': { messages: 5, tokens: 50 } })])
 
 test('a totals file is read when it is whole, and refused when it is not', () => inTemp((dir, file) => {
   assert.deepEqual(rw.readLedger(file), {})                       // none yet
   fs.mkdirSync(path.dirname(file))
-  for (const bad of ['{"v":1,"days":', '{"v":2,"days":{}}', '{"v":1,"days":[]}', 'null', '"text"']) {
+  for (const bad of ['{"v":2,"days":', '{"v":1,"days":{}}', '{"v":3,"days":{}}', '{"v":2,"days":[]}', 'null', '"text"']) {
     fs.writeFileSync(file, bad)
     assert.equal(rw.readLedger(file), null, bad)
   }
-  fs.writeFileSync(file, '{"v":1,"days":{"2026-07-01":{"messages":3}}}')
-  assert.deepEqual(rw.readLedger(file), { '2026-07-01': { messages: 3 } })
+  fs.writeFileSync(file, '{"v":2,"days":{"2026-07-01":{"0123456789abcdef":{"messages":3}}}}')
+  assert.deepEqual(rw.readLedger(file), { '2026-07-01': { '0123456789abcdef': { messages: 3 } } })
   fs.rmSync(file); fs.mkdirSync(file)
   assert.equal(rw.readLedger(file), null)                         // a folder where the file should be
 }))
@@ -218,13 +266,15 @@ test('a totals file is read when it is whole, and refused when it is not', () =>
 test('keeping totals writes the merged days in one go, readable by this account only', () => inTemp((dir, file) => {
   const merged = rw.keepLedger(file, sample())
   assert.equal(merged['2026-08-01'].messages, 5)
-  const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
-  assert.equal(raw.v, 1)
-  assert.equal(raw.days['2026-08-01'].messages, 5)
+  const text = fs.readFileSync(file, 'utf8')
+  const raw = JSON.parse(text)
+  assert.equal(raw.v, 2)
+  assert.equal(raw.days['2026-08-01'][keyOf('a')].messages, 5)
+  assert.ok(!text.includes('Sample') && !text.includes('/home/me'))   // counts only: no title or folder
   if (POSIX) assert.equal(fs.statSync(file).mode & 0o777, 0o600)
   assert.deepEqual(leftovers(file), [])
   // a day only the file still has stays, and the file is not rewritten when nothing changed
-  fs.writeFileSync(file, JSON.stringify({ v: 1, days: { ...raw.days, '2026-07-01': { messages: 7 } } }))
+  fs.writeFileSync(file, JSON.stringify({ v: 2, days: { ...raw.days, '2026-07-01': { [keyOf('z')]: { messages: 7 } } } }))
   const again = rw.keepLedger(file, sample())
   assert.equal(again['2026-07-01'].messages, 7)
   const stamp = fs.statSync(file).mtimeMs
@@ -234,30 +284,32 @@ test('keeping totals writes the merged days in one go, readable by this account 
 
 test('a totals file that cannot be read is left exactly as it is', () => inTemp((dir, file) => {
   fs.mkdirSync(path.dirname(file))
-  fs.writeFileSync(file, '{"v":1,"days":{"2026-07-01"')
-  assert.equal(rw.keepLedger(file, sample()), null)
-  assert.equal(fs.readFileSync(file, 'utf8'), '{"v":1,"days":{"2026-07-01"')
+  for (const kept of ['{"v":2,"days":{"2026-07-01"', '{"v":1,"days":{"2026-07-01":{"messages":3}}}']) {
+    fs.writeFileSync(file, kept)
+    assert.equal(rw.keepLedger(file, sample()), null)
+    assert.equal(fs.readFileSync(file, 'utf8'), kept)
+  }
 }))
 
 test('a write that fails leaves no temporary file behind, and the old file as it was', () => inTemp((dir, file) => {
   fs.mkdirSync(path.dirname(file))
-  fs.writeFileSync(file, '{"v":1,"days":{}}')
+  fs.writeFileSync(file, '{"v":2,"days":{}}')
   const rename = fs.renameSync
   fs.renameSync = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) }
   try {
     assert.equal(rw.keepLedger(file, sample())['2026-08-01'].messages, 5)   // the Rewind still gets its days
   } finally { fs.renameSync = rename }
   assert.deepEqual(leftovers(file), [])
-  assert.equal(fs.readFileSync(file, 'utf8'), '{"v":1,"days":{}}')
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"v":2,"days":{}}')
 }))
 
 test('a link at the totals path is replaced, never written through', { skip: !POSIX }, () => inTemp((dir, file) => {
   fs.mkdirSync(path.dirname(file))
   const target = path.join(dir, 'elsewhere.json')
-  fs.writeFileSync(target, '{"v":1,"days":{}}')
+  fs.writeFileSync(target, '{"v":2,"days":{}}')
   fs.symlinkSync(target, file)
   rw.keepLedger(file, sample())
-  assert.equal(fs.readFileSync(target, 'utf8'), '{"v":1,"days":{}}')
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"v":2,"days":{}}')
   assert.ok(!fs.lstatSync(file).isSymbolicLink())
 }))
 

@@ -585,16 +585,18 @@ const relTime = ts => {
   return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`
 }
 
-// the year's Rewind, any time: the button names the year it plays
+// the year's Rewind, any time: the button names the year it plays, and plays that year
+let REWIND_YEAR = 0
 function paintRewind (year) {
   const b = $('#rewindbtn')
+  REWIND_YEAR = year
   b.hidden = !year
   if (!year) return
   const svg = markSvg(CLAUDE_PATH, '0 0 100 100', '#D97757')
   svg.setAttribute('width', '14'); svg.setAttribute('height', '14')
   b.replaceChildren(svg, el('span', '', `Play Rewind ${year}`))
 }
-$('#rewindbtn').onclick = () => send({ type: 'rewind' })
+$('#rewindbtn').onclick = () => send({ type: 'rewind', year: REWIND_YEAR })
 
 window.addEventListener('message', e => {
   if (e.data.type !== 'dashboard') return

@@ -2288,7 +2288,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             post({ type: 'rewindCard', year: rewindCardYear(ctx) })
             break
           case 'rewind':
-            openRewind(ctx)
+            openRewind(ctx, '', msg.year)
             break
           case 'rewindHide': {
             // hidden for that year only: next December brings it back. A card left
@@ -2299,25 +2299,29 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             break
           }
           case 'rewindReady':
-            post({ type: 'rewind', data: rewindData(ctx), at: REWIND_AT })
+            post({ type: 'rewind', data: rewindData(ctx, REWIND_YEAR), at: REWIND_AT })
             break
           case 'rewindClose':
             opts.close?.()
             break
-          case 'rewindTotals':
+          case 'rewindTotals': {
             // turning the setting on keeps today's totals straight away (see onDidChangeConfiguration)
+            const on = msg.on === true
+            let ok = false
             try {
-              if (msg.on === true) await vscode.workspace.getConfiguration('claudeHistory').update('rewindTotals', true, vscode.ConfigurationTarget.Global)
+              if (on) await vscode.workspace.getConfiguration('claudeHistory').update('rewindTotals', true, vscode.ConfigurationTarget.Global)
               else await ctx.globalState.update('rewindTotalsAsked', true)
+              ok = true
             } finally {
-              // the answer says what is now true, also when saving it failed; not to a tab closed meanwhile
-              if (REWIND?.webview === w) post({ type: 'rewindTotals', on: cfg('rewindTotals', false) })
+              // the answer says whether the choice was saved, so a failed one can be tried again; not to a tab closed meanwhile
+              if (REWIND?.webview === w) post({ type: 'rewindTotals', on, ok })
             }
             break
+          }
           case 'rewindOpenChat':
-            if (!/^[\w-]+$/.test(String(msg.id || ''))) break
-            vscode.commands.executeCommand('claudeHistory.focus')
-            broadcast({ type: 'session', data: scan.transcript(msg.id) })
+            // in a tab of its own beside the Rewind, as from the other editor tabs: the
+            // sidebar may not be loaded yet, may be on Settings, or may be following another chat
+            if (/^[\w-]+$/.test(String(msg.id || ''))) openChatTab(ctx, msg.id, true)
             break
           case 'sessions':
             post({ type: 'sessions', data: scan.sessionList(live) })
@@ -3354,14 +3358,14 @@ function openSession (ctx, id) {
 const REWIND_TOTALS = path.join(require('node:os').homedir(), '.agent-logbook', 'rewind-totals.json')
 
 /**
- * Fold the transcripts' daily totals into the kept ones, when the user asked to
- * keep them. A day only ever grows, so a cleared chat stays counted. All of it is
+ * Fold each chat's daily totals into the kept ones, when the user asked to keep
+ * them. A chat's day only ever grows, so a cleared chat stays counted. All of it is
  * synchronous, so a write in this window never overlaps another or outlives the
  * setting being turned off.
  */
 function keepTotals () {
   if (!cfg('rewindTotals', false)) return
-  try { rewind.keepLedger(REWIND_TOTALS, rewind.dayTotals(scan.index())) } catch {}
+  try { rewind.keepLedger(REWIND_TOTALS, rewind.chatDays(scan.index())) } catch {}
 }
 
 /** The year the sidebar card offers right now, or 0: out of season, or hidden for this year. */
@@ -3371,13 +3375,12 @@ function rewindCardYear (ctx) {
 }
 
 /** Everything the Rewind tab shows. Numbers only, plus the first and longest chats' titles for the private slide. */
-function rewindData (ctx) {
-  const year = rewind.rewindYear()
+function rewindData (ctx, year) {
   const kept = cfg('rewindTotals', false)
   const idx = scan.index()
-  const fromChats = rewind.dayTotals(idx)
+  const byChat = rewind.chatDays(idx)
   // kept totals are brought up to date first; a kept file that cannot be read leaves the chats' own
-  const days = (kept && rewind.keepLedger(REWIND_TOTALS, fromChats)) || fromChats
+  const days = (kept && rewind.keepLedger(REWIND_TOTALS, byChat)) || rewind.sumDays(byChat)
   const st = rewind.rewindStats({ sessions: idx, days, year, projectName: scan.projectName })
   // plan-usage bars come only with a Claude subscription, which is what paid for the tokens
   let plan = false
@@ -3399,19 +3402,21 @@ const rewindPage = (w, uri, nonce) => `<!doctype html><html><head><meta charset=
  * The Rewind, as its own editor tab, from every way in (the sidebar card, the
  * dashboard, both commands). One at a time: asking again brings it forward with
  * today's figures, in case it sat open since an earlier day. `at` is 'card' to
- * open on the share card; a page still loading asks for it when it is ready.
+ * open on the share card, `year` the year the button pressed names; a page still
+ * loading asks for both when it is ready.
  */
-let REWIND = null, REWIND_AT = ''
-function openRewind (ctx, at = '') {
+let REWIND = null, REWIND_AT = '', REWIND_YEAR = 0
+function openRewind (ctx, at = '', year = 0) {
   REWIND_AT = at === 'card' ? 'card' : ''
+  REWIND_YEAR = rewind.playYear(year)
   if (REWIND) {
     REWIND.reveal()
-    REWIND.title = `Rewind ${rewind.rewindYear()}`
-    REWIND.webview.postMessage({ type: 'rewind', data: rewindData(ctx), at: REWIND_AT })
+    REWIND.title = `Rewind ${REWIND_YEAR}`
+    REWIND.webview.postMessage({ type: 'rewind', data: rewindData(ctx, REWIND_YEAR), at: REWIND_AT })
     return
   }
   const panel = vscode.window.createWebviewPanel(
-    'claudeHistory.rewind', `Rewind ${rewind.rewindYear()}`, vscode.ViewColumn.Active,
+    'claudeHistory.rewind', `Rewind ${REWIND_YEAR}`, vscode.ViewColumn.Active,
     { enableScripts: true, retainContextWhenHidden: true })
   panel.iconPath = tabIcon(ctx)
   REWIND = panel
@@ -3446,7 +3451,7 @@ function openDashboard (ctx) {
       if (msg.type === 'dashboard') {
         w.postMessage({ type: 'dashboard', data: scan.dashboard(Math.max(0, Math.min(3660, Math.floor(+msg.days) || 0))), rewindYear: rewind.rewindYear() })
       } else if (msg.type === 'rewind') {
-        openRewind(ctx)
+        openRewind(ctx, '', msg.year)
       } else if (msg.type === 'openChat') {
         vscode.commands.executeCommand('claudeHistory.focus')
         broadcast({ type: 'session', data: scan.transcript(msg.id) })

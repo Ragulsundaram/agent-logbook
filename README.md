@@ -140,8 +140,9 @@ unless you say yes at the end of a Rewind), it keeps daily counts in
 `~/.agent-logbook/rewind-totals.json` - tokens, cost at API prices, messages,
 file edits, chats, agents, active time, hours of the day and model names, never
 prompts, titles, files or projects - so a chat Claude Code has since cleared
-still counts. It is written through a temporary file beside it, renamed into
-place. Turning the setting off deletes the file. Hiding the Rewind card, and
+still counts. Each chat's counts are filed under a short one-way hash of its id,
+so a cleared chat stays counted while the others go on growing. It is written
+through a temporary file beside it, renamed into place. Turning the setting off deletes the file. Hiding the Rewind card, and
 saying no to keeping totals, are remembered in the editor's own extension
 storage.
 Chatting from the logbook keeps two small things under `~/.agent-logbook`:
