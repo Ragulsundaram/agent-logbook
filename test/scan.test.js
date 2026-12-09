@@ -114,3 +114,25 @@ test('an agent file that grows keeps its head, one replaced by another of the sa
     assert.notEqual(headForTest(file, n), head)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('agents a chat launched are counted by the day each started, a compaction file is not', () => {
+  const { withAgentsForTest } = require('../scan.js')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lb-agents-'))
+  const file = path.join(dir, 'chat.jsonl')
+  const L = o => JSON.stringify(o)
+  const turn = (ts, extra = {}) => [
+    L({ type: 'user', timestamp: ts, message: { role: 'user', content: 'go' }, ...extra }),
+    L({ type: 'assistant', timestamp: ts, message: { id: 'm-' + ts, role: 'assistant', model: 'claude-sonnet-5', content: 'ok', usage: { input_tokens: 10, output_tokens: 5 } }, ...extra }),
+  ].join('\n') + '\n'
+  fs.writeFileSync(file, turn('2026-01-01T10:00:00Z'))
+  const sub = path.join(dir, 'chat', 'subagents')
+  fs.mkdirSync(sub, { recursive: true })
+  fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), turn('2026-01-02T10:00:00Z', { isSidechain: true }))
+  fs.writeFileSync(path.join(sub, 'agent-a.meta.json'), '{}')
+  fs.writeFileSync(path.join(sub, 'agent-c.jsonl'), turn('2026-01-03T10:00:00Z', { isSidechain: true }))
+  try {
+    const out = withAgentsForTest(summariseForTest(file), {}, {})
+    assert.deepEqual(out.agentDays, { '2026-01-02': 1 })
+    assert.ok(out.agentTokens > 0)                       // both still count towards the chat's usage
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})

@@ -4,6 +4,7 @@ const path = require('node:path')
 const scan = require('./scan')
 const mcp = require('./mcp-setup')
 const runner = require('./chat-runner')
+const rewind = require('./rewind')
 // which files can go with a message, how big each kind may be, and the footer's items: the same rules the box uses
 const sharedRules = require('./media/shared-rules.js')
 
@@ -2235,7 +2236,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
     }
     const uri = f => w.asWebviewUri(vscode.Uri.joinPath(ctx.extensionUri, 'media', f))
     const nonce = require('node:crypto').randomBytes(16).toString('base64')
-    w.html = `<!doctype html><html><head><meta charset="utf-8">
+    w.html = mode === 'rewind' ? rewindPage(w, uri, nonce) : `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';
  style-src ${w.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';
  img-src ${w.cspSource} data:;">
@@ -2243,6 +2244,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
 <body${mode ? ` data-mode="${mode}"` : ''}${chatId ? ` data-chat="${chatId}"` : ''}>${fs.readFileSync(path.join(ctx.extensionPath, 'media', 'body.html'), 'utf8')}
 <script nonce="${nonce}" src="${uri('md.js')}"></script>
 <script nonce="${nonce}" src="${uri('shared-rules.js')}"></script>
+<script nonce="${nonce}" src="${uri('marks.js')}"></script>
 <script nonce="${nonce}" src="${uri('main.js')}"></script>
 <script nonce="${nonce}" src="${uri('chat-moves.js')}"></script>
 <script nonce="${nonce}" src="${uri('chat.js')}"></script></body></html>`
@@ -2250,6 +2252,8 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
     const post = m => w.postMessage(m)
 
     w.onDidReceiveMessage(async msg => {
+      // the Rewind tab shares this handler for its own few messages and nothing else
+      if (mode === 'rewind' && !REWIND_MESSAGES.has(msg?.type)) return
       try {
         switch (msg.type) {
           case 'limitDismiss':
@@ -2281,6 +2285,39 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             post({ type: 'sessions', data: scan.sessionList(live) })
             post({ type: 'unread', ids: [...FINISHED.keys()] })
             post({ type: 'chatCutoff', ids: Object.keys(cutoffs()) })
+            post({ type: 'rewindCard', year: rewindCardYear(ctx) })
+            break
+          case 'rewind':
+            openRewind(ctx)
+            break
+          case 'rewindHide': {
+            // hidden for that year only: next December brings it back. A card left
+            // showing past the season has no year to hide, and just goes.
+            const year = rewind.rewindSeason()
+            if (year) await ctx.globalState.update('rewindHidden', { ...ctx.globalState.get('rewindHidden', {}), [year]: true })
+            broadcast({ type: 'rewindCard', year: 0 })
+            break
+          }
+          case 'rewindReady':
+            post({ type: 'rewind', data: rewindData(ctx), at: REWIND_AT })
+            break
+          case 'rewindClose':
+            opts.close?.()
+            break
+          case 'rewindTotals':
+            // turning the setting on keeps today's totals straight away (see onDidChangeConfiguration)
+            try {
+              if (msg.on === true) await vscode.workspace.getConfiguration('claudeHistory').update('rewindTotals', true, vscode.ConfigurationTarget.Global)
+              else await ctx.globalState.update('rewindTotalsAsked', true)
+            } finally {
+              // the answer says what is now true, also when saving it failed; not to a tab closed meanwhile
+              if (REWIND?.webview === w) post({ type: 'rewindTotals', on: cfg('rewindTotals', false) })
+            }
+            break
+          case 'rewindOpenChat':
+            if (!/^[\w-]+$/.test(String(msg.id || ''))) break
+            vscode.commands.executeCommand('claudeHistory.focus')
+            broadcast({ type: 'session', data: scan.transcript(msg.id) })
             break
           case 'sessions':
             post({ type: 'sessions', data: scan.sessionList(live) })
@@ -3170,7 +3207,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             const b64 = String(msg.data).replace(/^data:image\/png;base64,/, '')
             fs.writeFileSync(file.fsPath, Buffer.from(b64, 'base64'))
             const pick = await vscode.window.showInformationMessage(
-              'Usage card saved.', 'Show in Finder', 'Open')
+              msg.rewind ? 'Rewind card saved.' : 'Usage card saved.', 'Show in Finder', 'Open')
             if (pick === 'Show in Finder') vscode.commands.executeCommand('revealFileInOS', file)
             if (pick === 'Open') vscode.commands.executeCommand('vscode.open', file)
             break
@@ -3227,6 +3264,8 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
       }
     })
 
+    // the Rewind tab only shows a year's totals: none of the live updates below are for it
+    if (mode === 'rewind') return
     VIEWS.add(post)
     refreshLive(post)
     pushLimits(post, 0)
@@ -3308,6 +3347,79 @@ function openSession (ctx, id) {
   return panel
 }
 
+// ------------------------------------------------------------------ rewind
+// A look back over the year, from the same summaries the dashboard reads. The
+// daily totals file is only written when the user asks to keep them, so a year
+// can still be told after Claude Code clears its old chats.
+const REWIND_TOTALS = path.join(require('node:os').homedir(), '.agent-logbook', 'rewind-totals.json')
+
+/**
+ * Fold the transcripts' daily totals into the kept ones, when the user asked to
+ * keep them. A day only ever grows, so a cleared chat stays counted. All of it is
+ * synchronous, so a write in this window never overlaps another or outlives the
+ * setting being turned off.
+ */
+function keepTotals () {
+  if (!cfg('rewindTotals', false)) return
+  try { rewind.keepLedger(REWIND_TOTALS, rewind.dayTotals(scan.index())) } catch {}
+}
+
+/** The year the sidebar card offers right now, or 0: out of season, or hidden for this year. */
+function rewindCardYear (ctx) {
+  const year = rewind.rewindSeason()
+  return year && !ctx.globalState.get('rewindHidden', {})[year] ? year : 0
+}
+
+/** Everything the Rewind tab shows. Numbers only, plus the first and longest chats' titles for the private slide. */
+function rewindData (ctx) {
+  const year = rewind.rewindYear()
+  const kept = cfg('rewindTotals', false)
+  const idx = scan.index()
+  const fromChats = rewind.dayTotals(idx)
+  // kept totals are brought up to date first; a kept file that cannot be read leaves the chats' own
+  const days = (kept && rewind.keepLedger(REWIND_TOTALS, fromChats)) || fromChats
+  const st = rewind.rewindStats({ sessions: idx, days, year, projectName: scan.projectName })
+  // plan-usage bars come only with a Claude subscription, which is what paid for the tokens
+  let plan = false
+  try { plan = (scan.limits().items || []).some(i => !String(i.key).startsWith('codex')) } catch {}
+  return { ...st, plan, kept, asked: !!ctx.globalState.get('rewindTotalsAsked'), paperM: rewind.paperMetres(st.tokens) }
+}
+
+const REWIND_MESSAGES = new Set(['rewindReady', 'rewindClose', 'rewindTotals', 'rewindOpenChat', 'copyImage', 'saveImage'])
+const rewindPage = (w, uri, nonce) => `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';
+ style-src ${w.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';
+ img-src ${w.cspSource} data:;">
+<link rel="stylesheet" href="${uri('rewind.css')}"></head>
+<body><main id="app"></main>
+<script nonce="${nonce}" src="${uri('marks.js')}"></script>
+<script nonce="${nonce}" src="${uri('rewind.js')}"></script></body></html>`
+
+/**
+ * The Rewind, as its own editor tab, from every way in (the sidebar card, the
+ * dashboard, both commands). One at a time: asking again brings it forward with
+ * today's figures, in case it sat open since an earlier day. `at` is 'card' to
+ * open on the share card; a page still loading asks for it when it is ready.
+ */
+let REWIND = null, REWIND_AT = ''
+function openRewind (ctx, at = '') {
+  REWIND_AT = at === 'card' ? 'card' : ''
+  if (REWIND) {
+    REWIND.reveal()
+    REWIND.title = `Rewind ${rewind.rewindYear()}`
+    REWIND.webview.postMessage({ type: 'rewind', data: rewindData(ctx), at: REWIND_AT })
+    return
+  }
+  const panel = vscode.window.createWebviewPanel(
+    'claudeHistory.rewind', `Rewind ${rewind.rewindYear()}`, vscode.ViewColumn.Active,
+    { enableScripts: true, retainContextWhenHidden: true })
+  panel.iconPath = tabIcon(ctx)
+  REWIND = panel
+  panel.onDidDispose(() => { if (REWIND === panel) REWIND = null })
+  wire(ctx, panel.webview, fn => panel.onDidDispose(fn), 'rewind', () => panel.visible,
+    { close: () => panel.dispose() })
+}
+
 /** The analytics dashboard, as its own editor tab. */
 function openDashboard (ctx) {
   const panel = vscode.window.createWebviewPanel(
@@ -3326,12 +3438,15 @@ function openDashboard (ctx) {
  style-src ${w.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${w.cspSource} data:;">
 <link rel="stylesheet" href="${uri('dashboard.css')}"></head>
 <body>${fs.readFileSync(path.join(ctx.extensionPath, 'media', 'dashboard.html'), 'utf8')}
+<script nonce="${nonce}" src="${uri('marks.js')}"></script>
 <script nonce="${nonce}" src="${uri('dashboard.js')}"></script></body></html>`
 
   w.onDidReceiveMessage(msg => {
     try {
       if (msg.type === 'dashboard') {
-        w.postMessage({ type: 'dashboard', data: scan.dashboard(Math.max(0, Math.min(3660, Math.floor(+msg.days) || 0))) })
+        w.postMessage({ type: 'dashboard', data: scan.dashboard(Math.max(0, Math.min(3660, Math.floor(+msg.days) || 0))), rewindYear: rewind.rewindYear() })
+      } else if (msg.type === 'rewind') {
+        openRewind(ctx)
       } else if (msg.type === 'openChat') {
         vscode.commands.executeCommand('claudeHistory.focus')
         broadcast({ type: 'session', data: scan.transcript(msg.id) })
@@ -3837,6 +3952,16 @@ function activate (ctx) {
   setTimeout(() => { try { prunePastes() } catch {} }, 20000)
   const pruner = setInterval(() => { PRUNED_AT = 0; try { prunePastes() } catch {} }, 864e5)
   ctx.subscriptions.push({ dispose: () => clearInterval(pruner) })
+  // kept Rewind totals catch up a little after start and every few hours, well inside the
+  // 30 days Claude Code keeps a chat by default; the sidebar card follows the season
+  // starting or ending while the editor stays open
+  // the setting turned off while no window was open still takes the file with it
+  setTimeout(() => { if (DEACTIVATED) return; if (cfg('rewindTotals', false)) keepTotals(); else rewind.dropLedger(REWIND_TOTALS) }, 30000)
+  const keeper = setInterval(() => {
+    keepTotals()
+    broadcast({ type: 'rewindCard', year: rewindCardYear(ctx) })
+  }, 6 * 3600e3)
+  ctx.subscriptions.push({ dispose: () => clearInterval(keeper) })
   // said once, a few seconds in, so it does not land on top of the editor starting up
   setTimeout(() => announceChat(ctx).catch(() => {}), 4000)
   const provider = new HistoryView(ctx)
@@ -3849,6 +3974,8 @@ function activate (ctx) {
       if (!e.affectsConfiguration('claudeHistory')) return
       // turned off: the chats running here end, the way closing the editor ends them
       if (e.affectsConfiguration('claudeHistory.chatHere') && !cfg('chatHere', true)) runner.stopAll()
+      // turned off, the kept totals go with it; turned on, today's are kept straight away
+      if (e.affectsConfiguration('claudeHistory.rewindTotals')) { if (cfg('rewindTotals', false)) keepTotals(); else rewind.dropLedger(REWIND_TOTALS) }
       { const l = limitsNow(); broadcast({ type: 'limits', data: l }); paintQuotaItem(l); alertLimits(l) }   // thresholds may have moved
       broadcast({
         type: 'env',
@@ -3884,6 +4011,8 @@ function activate (ctx) {
       alertLimits(l, true)
     }),
     vscode.commands.registerCommand('claudeHistory.dashboard', () => openDashboard(ctx)),
+    vscode.commands.registerCommand('claudeHistory.rewind', () => openRewind(ctx)),
+    vscode.commands.registerCommand('claudeHistory.rewindCard', () => openRewind(ctx, 'card')),
     // with a layout name it applies it straight away - for a keyboard shortcut
     vscode.commands.registerCommand('claudeHistory.arrange', key =>
       (typeof key === 'string' && LAYOUTS[key] ? arrangeChats(key, false) : pickLayout())),

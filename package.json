@@ -73,6 +73,14 @@
         "icon": "$(graph)"
       },
       {
+        "command": "claudeHistory.rewind",
+        "title": "Agent Logbook: Play Rewind"
+      },
+      {
+        "command": "claudeHistory.rewindCard",
+        "title": "Agent Logbook: Show Rewind Card"
+      },
+      {
         "command": "claudeHistory.board",
         "title": "Agent Logbook: Open Live Chats",
         "icon": "$(pulse)"
@@ -414,6 +422,12 @@
             "Claude decides what is safe to run without asking"
           ],
           "description": "What Claude may do without asking when you chat from the logbook. Each chat can change it from the box under the conversation."
+        },
+        "claudeHistory.rewindTotals": {
+          "scope": "application",
+          "type": "boolean",
+          "default": false,
+          "description": "Keep daily totals for Rewind (tokens, chats, hours, models; never prompts, titles, files or projects) in ~/.agent-logbook, so next year's Rewind still counts chats Claude Code has since cleared. Turning it off deletes them."
         }
       }
     }

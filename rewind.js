@@ -1,0 +1,273 @@
+// Rewind: a once-a-year look back over the chats on this machine. Everything here
+// is worked out from the summaries the scanner already keeps (and, if the user
+// turned it on, the daily totals ledger), so it can be tested with made-up
+// summaries. The ledger file is the only thing it reads or writes itself.
+const fs = require('node:fs')
+const path = require('node:path')
+const { writePrivate, mkdirPrivate, prettyModel } = require('./scan')
+
+const DAY_MS = 864e5
+
+/**
+ * The year whose Rewind the sidebar card offers on a date, or 0 when the card is
+ * not shown. The season runs from 1 December to 15 January, local time: December
+ * offers the year that is ending, early January the one that just ended.
+ */
+function rewindSeason (now = new Date()) {
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate()
+  if (m === 11) return y
+  if (m === 0 && d <= 15) return y - 1
+  return 0
+}
+
+/** The year Rewind plays when asked for outright: the season's, otherwise this year so far. */
+const rewindYear = (now = new Date()) => rewindSeason(now) || now.getFullYear()
+
+const emptyDay = () => ({ messages: 0, tokens: 0, cost: 0, activeMs: 0, edits: 0,
+  chats: 0, claudeChats: 0, codexChats: 0, agents: 0, hours: {}, models: {} })
+// The UTC date of a moment, or '' for one that is not a valid time
+const dayOf = ts => { const t = new Date(ts); return Number.isFinite(t.getTime()) ? t.toISOString().slice(0, 10) : '' }
+// Every count here is added up from summaries or a file on disk, so each one is
+// read as a number or as 0, and only real dates, hours and plain model names are
+// used as keys: a damaged entry cannot put text where a count is added up, and a
+// model called __proto__ cannot reach an object's prototype.
+const num = v => (Number.isFinite(v) && v > 0 ? v : 0)
+const isDay = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && dayOf(Date.parse(d)) === d
+const isHour = h => /^([01]?\d|2[0-3])$/.test(h)
+const isName = m => typeof m === 'string' && m.length < 100 && m !== '__proto__'
+
+/**
+ * Every day's totals across all chats, keyed by date. The day keys are the
+ * scanner's own (UTC dates), so the numbers agree with the dashboard; the hours
+ * inside a day are the scanner's too, which are local, so the busiest hour reads
+ * in the user's own time. A chat is counted on the day it started; its agents on
+ * the day each one started.
+ */
+function dayTotals (sessions) {
+  const days = {}
+  const at = d => (Object.hasOwn(days, d) ? days[d] : (days[d] = emptyDay()))
+  for (const s of sessions || []) {
+    for (const [d, b] of Object.entries(s.days || {})) {
+      if (!isDay(d) || !b) continue
+      const t = at(d)
+      t.messages += num(b.messages)
+      t.tokens += num(b.tokens)
+      t.cost += num(b.cost)
+      t.activeMs += num(b.activeMs)
+      t.edits += num(b.edits)
+      for (const [h, n] of Object.entries(b.hours || {})) if (isHour(h)) t.hours[Number(h)] = (t.hours[Number(h)] || 0) + num(n)
+      for (const [m, v] of Object.entries(b.models || {})) {
+        if (!isName(m) || !v) continue
+        const acc = Object.hasOwn(t.models, m) ? t.models[m] : (t.models[m] = { tokens: 0, cost: 0 })
+        acc.tokens += num(v.tokens); acc.cost += num(v.cost)
+      }
+    }
+    const started = dayOf(s.firstTs)
+    if (s.firstTs && started) {
+      const t = at(started)
+      t.chats++
+      if (s.provider === 'codex') t.codexChats++; else t.claudeChats++
+    }
+    for (const [d, n] of Object.entries(s.agentDays || {})) if (isDay(d)) at(d).agents += num(n)
+  }
+  return days
+}
+
+// A day kept in the ledger stands in for the transcripts' own figure once those
+// have been cleared: whichever saw more of the day wins.
+const fuller = (a, b) => (a.messages !== b.messages ? a.messages > b.messages : a.tokens >= b.tokens)
+
+// The ledger is a file on disk, so each kept day is rebuilt from numbers only
+function cleanDay (v) {
+  const out = emptyDay()
+  for (const k of ['messages', 'tokens', 'cost', 'activeMs', 'edits', 'chats', 'claudeChats', 'codexChats', 'agents']) out[k] = num(v[k])
+  for (const [h, n] of Object.entries(v.hours || {})) if (isHour(h)) out.hours[Number(h)] = num(n)
+  for (const [m, u] of Object.entries(v.models || {})) {
+    if (u && typeof u === 'object' && isName(m)) out.models[m] = { tokens: num(u.tokens), cost: num(u.cost) }
+  }
+  return out
+}
+
+/** The transcripts' days with the ledger's filled in where it saw more. Neither input is changed. */
+function mergeLedger (days, ledger) {
+  const out = { ...days }
+  for (const [d, v] of Object.entries(ledger || {})) {
+    if (!isDay(d) || !v || typeof v !== 'object') continue
+    const kept = cleanDay(v)
+    if (!Object.hasOwn(out, d) || fuller(kept, out[d])) out[d] = kept
+  }
+  // in date order, so the same days always write the same file
+  return Object.fromEntries(Object.entries(out).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+}
+
+/** The days kept in a totals file: {} when there is no file yet, null when it is there but cannot be read. */
+function readLedger (file) {
+  let text
+  try { text = fs.readFileSync(file, 'utf8') } catch (err) { return err.code === 'ENOENT' ? {} : null }
+  try {
+    const raw = JSON.parse(text)
+    return raw && raw.v === 1 && raw.days && typeof raw.days === 'object' && !Array.isArray(raw.days) ? raw.days : null
+  } catch { return null }
+}
+
+/**
+ * Fold the transcripts' days into the totals file and return the two merged, or
+ * null when the file is there but cannot be read: it is then left as it is, since
+ * writing over it would lose the days only it still has. The write goes through a
+ * temporary file renamed into place, so two editor windows writing at once never
+ * leave half a file, and a write that fails takes its temporary file with it. A
+ * symbolic link at the path is replaced, never written through.
+ */
+function keepLedger (file, days) {
+  const before = readLedger(file)
+  if (!before) return null
+  const merged = mergeLedger(days, before)
+  const text = JSON.stringify({ v: 1, days: merged })
+  if (text === JSON.stringify({ v: 1, days: before })) return merged
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    mkdirPrivate(path.dirname(file))
+    writePrivate(tmp, text)
+    fs.renameSync(tmp, file)
+  } catch {
+    try { fs.rmSync(tmp, { force: true }) } catch {}
+  }
+  return merged
+}
+
+/** Delete the totals file, and any temporary copy a write cut short left beside it. A directory there is left alone. */
+function dropLedger (file) {
+  const dir = path.dirname(file), base = path.basename(file)
+  let names = []
+  try { names = fs.readdirSync(dir).filter(n => n.startsWith(base + '.') && n.endsWith('.tmp')) } catch {}
+  for (const n of [base, ...names]) { try { fs.rmSync(path.join(dir, n), { force: true }) } catch {} }
+}
+
+/** The longest run of consecutive days with at least one message. */
+function longestStreak (dayKeys) {
+  const sorted = [...dayKeys].sort()
+  let best = { days: 0, from: '', to: '' }, from = '', run = 0, prev = ''
+  for (const d of sorted) {
+    run = prev && Date.parse(d) - Date.parse(prev) === DAY_MS ? run + 1 : 1
+    if (run === 1) from = d
+    if (run > best.days) best = { days: run, from, to: d }
+    prev = d
+  }
+  return best
+}
+
+/** The hour with the most messages, 0-23, or -1 with none. Ties go to the earlier hour. */
+function peakHour (hours24) {
+  let at = -1, top = 0
+  hours24.forEach((n, h) => { if (n > top) { top = n; at = h } })
+  return at
+}
+
+/** Both tools only get a slide of their own when each has more than a tenth of the chats. */
+function bothTools (claude, codex) {
+  const all = claude + codex
+  return all > 0 && claude / all > 0.1 && codex / all > 0.1
+}
+
+const isClaudeModel = m => /^claude-|^(opus|sonnet|haiku)/i.test(m)
+
+/**
+ * A label for the way someone worked, with the rule that earned it. Checked in
+ * order, so the most distinctive habit wins.
+ */
+function coderType (st) {
+  const perChat = st.chats ? st.agents / st.chats : 0
+  if (perChat >= 1) return 'conductor'
+  if (st.peakHour >= 22 || (st.peakHour >= 0 && st.peakHour < 4)) return 'owl'
+  if (st.peakHour >= 5 && st.peakHour < 9) return 'lark'
+  if (st.streak.days >= 14) return 'marathoner'
+  if (st.chats && st.messages / st.chats >= 200) return 'diver'
+  return 'steady'
+}
+
+/**
+ * Everything the Rewind shows for one year. `days` are the day totals (from
+ * dayTotals, merged with the ledger if it is on); `sessions` are the scanner's
+ * summaries, used only for what needs a chat: the first and longest ones, and
+ * the top project.
+ */
+function rewindStats ({ sessions = [], days = {}, year, projectName = p => p || '~' }) {
+  const prefix = String(year) + '-'
+  const keys = Object.keys(days).filter(d => d.startsWith(prefix)).sort()
+  const st = {
+    year, chats: 0, claudeChats: 0, codexChats: 0, messages: 0, tokens: 0, cost: 0,
+    activeMs: 0, edits: 0, agents: 0, activeDays: 0, since: '', last: '',
+    hours24: Array(24).fill(0), weekdays: Array(7).fill(0), byDay: {},
+  }
+  const models = new Map()
+  let biggest = { day: '', messages: 0 }
+  for (const d of keys) {
+    const v = days[d]
+    st.chats += v.chats || 0
+    st.claudeChats += v.claudeChats || 0
+    st.codexChats += v.codexChats || 0
+    st.messages += v.messages || 0
+    st.tokens += v.tokens || 0
+    st.cost += v.cost || 0
+    st.activeMs += v.activeMs || 0
+    st.edits += v.edits || 0
+    st.agents += v.agents || 0
+    for (const [h, n] of Object.entries(v.hours || {})) {
+      const i = Number(h)
+      if (Number.isInteger(i) && i >= 0 && i < 24) st.hours24[i] += num(n)
+    }
+    for (const [m, u] of Object.entries(v.models || {})) {
+      const acc = models.get(m) || { tokens: 0, cost: 0 }
+      acc.tokens += num(u?.tokens); acc.cost += num(u?.cost)
+      models.set(m, acc)
+    }
+    if (!v.messages) continue
+    st.activeDays++
+    st.byDay[d] = v.messages
+    st.weekdays[new Date(d + 'T12:00:00Z').getUTCDay()] += v.messages
+    if (!st.since) st.since = d
+    st.last = d
+    if (v.messages > biggest.messages) biggest = { day: d, messages: v.messages }
+  }
+  st.biggest = biggest
+  st.streak = longestStreak(Object.keys(st.byDay))
+  st.peakHour = peakHour(st.hours24)
+  st.peakWeekday = st.messages ? st.weekdays.indexOf(Math.max(...st.weekdays)) : -1
+
+  const totalTok = [...models.values()].reduce((n, m) => n + m.tokens, 0)
+  st.models = [...models.entries()]
+    .map(([id, v]) => ({ id, name: prettyModel(id), claude: isClaudeModel(id), tokens: v.tokens, cost: v.cost,
+      share: totalTok ? v.tokens / totalTok : 0 }))
+    .filter(m => m.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens)
+  st.bothTools = bothTools(st.claudeChats, st.codexChats)
+
+  // the chats themselves: the first one this year, the longest, and where the work was
+  let first = null, longest = null
+  const projects = new Map()
+  for (const s of sessions) {
+    // tokens and messages from this year only: a chat that ran on from last year is not ranked on last year's
+    let tokens = 0, messages = 0
+    for (const [d, b] of Object.entries(s.days || {})) {
+      if (b && d.startsWith(prefix)) { tokens += num(b.tokens); messages += num(b.messages) }
+    }
+    const started = !!s.firstTs && dayOf(s.firstTs).startsWith(prefix)
+    if (!tokens && !started) continue
+    const name = projectName(s.cwd)
+    projects.set(name, (projects.get(name) || 0) + tokens)
+    const pick = { id: s.id, title: s.title || '(untitled)', firstTs: s.firstTs || 0, messages }
+    if (started && (!first || s.firstTs < first.firstTs)) first = pick
+    if (!longest || pick.messages > longest.messages) longest = pick
+  }
+  st.first = first
+  st.longest = longest && longest.messages > 0 ? longest : null
+  st.topProject = [...projects.entries()].filter(p => p[1] > 0).sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+  st.type = coderType(st)
+  return st
+}
+
+/** How tall the year's tokens would stand printed: ~0.75 words a token, 500 words a page, 0.1 mm a sheet. */
+const paperMetres = tokens => tokens * 0.75 / 500 * 1e-4
+
+module.exports = { rewindSeason, rewindYear, dayTotals, mergeLedger, readLedger, keepLedger, dropLedger,
+  longestStreak, peakHour, bothTools, coderType, rewindStats, paperMetres }

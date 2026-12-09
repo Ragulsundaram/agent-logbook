@@ -88,6 +88,18 @@ cache efficiency, models, projects, files, working hours - plus per-chat stats
 including context growth and prompt-cache expiry. A shareable PNG card
 summarises a day, a week or all of it.
 
+**Rewind your year.** From 1 December to 15 January a card at the top of the
+chat list plays the year's Rewind in its own tab: chats, hours, tokens (as a
+stack of paper next to the Eiffel Tower and the Burj Khalifa), agents, your
+busiest hour, longest streak and biggest day, models, a look at your first and
+longest chats, the year's value at API prices, and a label for how you work. It
+ends on a card to copy or save as a PNG with the year's numbers and your top
+model, never titles or prompts; the cost and your top project go on only if you
+turn them on. Hide the card and it stays hidden until next December; "Agent
+Logbook: Play Rewind" and the dashboard's button play it any time, and "Agent
+Logbook: Show Rewind Card" opens it on the card. The year
+starts where your history on this computer starts, which the opening slide says.
+
 **Codex too.** Codex sessions are listed, read, searched and resumed alongside
 Claude's. Rollouts that are imported copies of Claude transcripts are skipped
 rather than counted twice.
@@ -123,6 +135,15 @@ folder other accounts on this computer can change.
 Claude Code reads the new name back. Renaming a Codex chat writes nothing to the
 transcript. Deleting a chat moves the file to `~/.claude/trashed-sessions`
 rather than unlinking it.
+If you ask Rewind to keep yearly totals (`claudeHistory.rewindTotals`, off
+unless you say yes at the end of a Rewind), it keeps daily counts in
+`~/.agent-logbook/rewind-totals.json` - tokens, cost at API prices, messages,
+file edits, chats, agents, active time, hours of the day and model names, never
+prompts, titles, files or projects - so a chat Claude Code has since cleared
+still counts. It is written through a temporary file beside it, renamed into
+place. Turning the setting off deletes the file. Hiding the Rewind card, and
+saying no to keeping totals, are remembered in the editor's own extension
+storage.
 Chatting from the logbook keeps two small things under `~/.agent-logbook`:
 `cutoff.json`, the chats whose reply a window reload cut off (so they can offer
 Continue, cleared after two days), and `pastes/`, pictures pasted into an answer
