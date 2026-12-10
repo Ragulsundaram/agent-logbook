@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.12.1
+
+- Rewind: a look back over your year with Claude as a short run of slides, ending on a card to copy or save. From 1 December to 15 January a card at the top of the chat list offers it; it also opens from the dashboard or "Agent Logbook: Play Rewind". The card shows the year's numbers and top model, never titles or prompts, and cost or top project only when you turn them on.
+- Rewind can keep daily totals (`claudeHistory.rewindTotals`, off by default) in `~/.agent-logbook/rewind-totals.json`, so next year still counts chats Claude Code has cleared. It holds counts and model names only.
+
+## 1.12.0
+
+- Find a Chat (Ctrl+Cmd+H on Mac, Ctrl+Alt+H elsewhere) searches every chat by title, folder or text inside it, newest first, with running chats marked, even with the sidebar closed.
+- Resume now opens a chat here in the logbook by default, with its message box ready. With chatting here off, or in an untrusted folder, it goes back to where the chat started.
+- An agent's Open in the running-tasks strip shows its steps as a thread that keeps refreshing while it works.
+- /mcp turns a server off or on, reconnects it, or signs in to it, as in the terminal. Live chats lists open chats with no Claude running and puts Needs you first.
+- A calmer message box: attachments sit inline, files can be dropped from the Explorer, menus open under the box, and you choose what the line under it shows (context, cost, cache, reply time, files changed, graph).
+- Undo and Redo work in the message box, and a paste is its own Undo step. Pasted text leaves the caret after it.
+- A chat's tab name follows a rename. Closing a chat tab ends its Claude once its work is done.
+- Approvals are clearer, Stop stays while you type, and open step lists stay open during live updates. A clicked link opens one browser tab, not two.
+
 ## 1.11.1
 
 - Copying from a chat works like a browser's copy: Slack, Notion, Docs and email keep the bold, italics, links and numbered lists, and a plain text box gets clean words without ** or other Markdown marks.
