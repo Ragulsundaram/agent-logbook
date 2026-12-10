@@ -478,13 +478,16 @@ function summariseCodex (file) {
  */
 function withAgents (base, cache, next) {
   const dir = base.file.replace(/\.jsonl$/, '') + '/subagents'
-  let names
-  try { names = fs.readdirSync(dir).filter(n => n.endsWith('.jsonl')) } catch { return base }
+  let all
+  try { all = fs.readdirSync(dir) } catch { return base }
+  const names = all.filter(n => n.endsWith('.jsonl'))
   if (!names.length) return base
+  // an agent the chat launched has a .meta.json beside it; a compaction's own file does not
+  const launched = new Set(all.filter(n => n.endsWith('.meta.json')).map(n => n.slice(0, -10)))
   // the merged copy is reused while neither the chat nor its agents changed:
   // cloning every chat's summary on every refresh was most of the refresh
   const stamps = names.map(n => { try { return fs.statSync(path.join(dir, n)).mtimeMs } catch { return 0 } })
-  const sig = names.join('|') + '#' + stamps.join('|')
+  const sig = names.join('|') + '#' + stamps.join('|') + '#' + [...launched].join('|')
   const memo = AGENT_MERGED.get(base)
   if (memo && memo.sig === sig) {
     for (const n of names) { const f = path.join(dir, n); if (cache[f]) next[f] = cache[f] }
@@ -492,6 +495,7 @@ function withAgents (base, cache, next) {
   }
   const out = structuredClone(base)
   out.agentTokens = 0; out.agentCost = 0
+  out.agentDays = {}                  // agents launched, by the day each one started
   let complete = true                 // an agent that could not be read is retried, not remembered
   for (const [i, n] of names.entries()) {
     const f = path.join(dir, n)
@@ -503,6 +507,14 @@ function withAgents (base, cache, next) {
     next[f] = rec
     mergeUsage(out, rec.s)
     out.agentTokens += rec.s.tokens; out.agentCost += rec.s.cost
+    // its edits still waiting for a result go with its edits, so Rewind can leave
+    // them out until they went through; the merged copy is never resumed from
+    for (const [k, v] of Object.entries(rec.s._pend || {})) (out._pend ||= {})[n + '|' + k] = v
+    const started = new Date(rec.s.firstTs || NaN)
+    if (launched.has(n.slice(0, -6)) && Number.isFinite(started.getTime())) {
+      const d = started.toISOString().slice(0, 10)
+      out.agentDays[d] = (out.agentDays[d] || 0) + 1
+    }
   }
   out.tokens = Object.values(out.models).reduce((n, m) => n + m.input + m.output + m.cacheWrite + m.cacheRead, 0)
   out.cost = Object.entries(out.models).reduce((n, [m, u]) => n + costOf(m, u), 0)
@@ -3085,4 +3097,4 @@ try {
 module.exports = {
   writePrivate, mkdirPrivate, board, textOf, summariseForTest: summariseFile, setBin, index, rescan, search, warmSearch, liveSessionsAsync, resourcesAsync, sessionForPid, livePids, editAt, rename, agents: subAgents, agentTranscript, streaks, analytics, dashboard, branchMap, brief, isFlagged, livePid,
   readOnlyCache, saveCacheNow, groups, groupsFor, editGroups, projectName, refreshUsage, setFlag, trash, trashedList, restore, transcriptQuick, codexLiveAsync, imageAt, liveSessions, memories, transcript, sessionList, stats, trend, limits, toMarkdown, HOME,
-  summariseCodexForTest: summariseCodex, headForTest: headOf }
+  summariseCodexForTest: summariseCodex, headForTest: headOf, withAgentsForTest: withAgents, prettyModel }

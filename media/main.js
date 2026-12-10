@@ -3403,6 +3403,37 @@ $('#shotcopy').onclick = () => {
   if (data) send({ type: 'copyImage', data })
 }
 
+// ---------------------------------------------------------------- rewind card
+// From 1 December to 15 January a quiet card at the top of the list plays the
+// year's Rewind. Hiding it hides it until next December. Not on the board or in
+// a one-chat tab, which have no list to sit above. It sits in the list's own bar,
+// so an open chat, or one still starting, hides it with the rest of the list.
+function paintRewindCard (year) {
+  const host = $('#rewindcard')
+  // told again every few hours: an unchanged card is left as it is, keeping focus and hover
+  if (!host || host.dataset.year === String(year)) return
+  host.dataset.year = String(year)
+  host.replaceChildren()
+  host.hidden = !year || BOARD_MODE || !!CHAT_ONLY
+  if (host.hidden) return
+  const go = el('button', 'rwgo')
+  go.type = 'button'
+  go.setAttribute('aria-label', `Play Rewind ${year}`)
+  const txt = el('span', 'rwtxt')
+  txt.append(el('b', '', `Rewind ${year}`), el('small', '', 'See your year with AI agents'))
+  const play = el('span', 'rwplay')
+  play.append(markSvg('M8 5.1c0-.8.9-1.3 1.5-.9l9 6.9c.6.4.6 1.4 0 1.8l-9 6.9c-.6.5-1.5 0-1.5-.8V5.1z', '0 0 24 24', 'currentColor'))
+  go.append(markSvg(CLAUDE_PATH, '0 0 100 100', '#D97757'), txt, play)
+  go.onclick = () => send({ type: 'rewind', year })
+  const hide = el('button', 'rwhide')
+  hide.type = 'button'
+  hide.title = 'Hide until next year'
+  hide.setAttribute('aria-label', 'Hide Rewind until next year')
+  hide.append(icon('close'))
+  hide.onclick = () => send({ type: 'rewindHide' })
+  host.append(go, hide)
+}
+
 // ---------------------------------------------------------------- memory
 function renderMem () {
   const q = $('#memq').value.trim().toLowerCase()
@@ -3614,6 +3645,7 @@ window.addEventListener('message', e => {
     }
   }
   if (m.type === 'analytics') showAnalytics(m.data)
+  if (m.type === 'rewindCard') paintRewindCard(Number(m.year) || 0)
 })
 // more chats come from each folder's "Show more": scrolling near it used to press it for you
 // a wider or taller panel should fill itself too
