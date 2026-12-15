@@ -22,10 +22,11 @@ chat's title or folder, and from three letters on also finds chats that mention
 the words, with the line that matched. "New chat", the first row before you
 type, starts a fresh Claude chat: here in the logbook when chatting here is on
 and the folder is trusted, in a terminal otherwise or when Resume is set to a
-terminal. Enter opens the chat the same way Resume
-does (see "Pick one back up" below), so a chat already running in a terminal
-here is switched to; the button on a row opens it to the side. A Codex chat goes back to its
-terminal.
+terminal. Enter opens the chat the same way Resume does (see "Pick one back
+up" below): with Resume set to a terminal, it switches to the terminal already
+running the chat in this window, or resumes it in a new one. The button on a
+row opens it to the side: in a terminal beside when Resume goes to a terminal,
+otherwise in a logbook tab. A Codex chat goes back to its terminal.
 
 **Pick one back up.** Resume opens the chat here in the logbook, with its
 message box ready, by default. Settings can send it to a terminal, the Claude Code

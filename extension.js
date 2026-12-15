@@ -1928,22 +1928,21 @@ async function newChat () {
 /**
  * A brand-new Claude chat in a terminal inside the editor, in `cwd` (the first
  * workspace folder, or wherever a new terminal opens with none). It goes through
- * the same terminal path every chat uses, so the layout setting applies and
- * skipPermissions is honoured. The id is chosen here so Resume can find the
- * terminal later from the launch rather than by asking claude. `post`, when
- * given, is the view that asked, switched to the chat once its transcript lands.
+ * the same terminal path every chat uses, so the layout setting applies. The
+ * skipPermissions setting covers resumed and forked chats only, so a new one
+ * asks as usual. The id is chosen here so Resume can find the terminal later
+ * from the launch rather than by asking claude. `post`, when given, is the view
+ * that asked, switched to the chat once its transcript lands.
  */
 async function newChatInTerminal (cwd, post) {
   const bin = claudeBin()
   const sid = require('node:crypto').randomUUID()
-  const args = ['--session-id', sid]
-  if (cfg('skipPermissions', false)) args.push('--dangerously-skip-permissions')
   const t = await openChatTerminal(bin
-    ? { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle'), shellPath: bin, shellArgs: args }
+    ? { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle'), shellPath: bin, shellArgs: ['--session-id', sid] }
     : { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle') })
   LAUNCHED.set(t, sid)
   t.show(false)
-  if (!bin) t.sendText(`claude --session-id ${sid}${skipFlag()}`)
+  if (!bin) t.sendText(`claude --session-id ${sid}`)
   if (post) {
     // the panel follows the new chat: a placeholder now, the chat itself
     // once the first message gives it a transcript
@@ -3646,7 +3645,9 @@ const plainLabel = t => noIcons(t || '(untitled)')
  * with the sidebar closed. Running chats first, then the rest by day; each row
  * carries its agent's logo. Typing matches title or folder, and from three
  * letters on also finds chats that mention the words, under their own heading.
- * A Claude chat opens in its own tab, a Codex one goes back to its terminal.
+ * "New chat" comes first before anything is typed. Enter opens a Claude chat
+ * where Resume would, the row's button opens it to the side, and a Codex one
+ * goes back to its terminal.
  */
 async function findChat (ctx) {
   const chats = scan.sessionList(live).sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
@@ -3759,17 +3760,22 @@ async function findChat (ctx) {
       resumeInTerminal(s, false, attached)
       return
     }
+    const openTab = () => {
+      openChatTab(ctx, s.id, beside)
+      // hand focus to the tab the editor's own way: left to the closing search
+      // box, focus sits nowhere the editor tracks and the next shortcut is lost
+      setTimeout(() => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'), 150)
+    }
+    // the row's button always opens to the side: a terminal beside when Resume
+    // goes to one, a logbook tab otherwise - never the Claude extension or the app
+    if (beside) {
+      if (resolveTarget(s) === 'terminal') await resumeChat(s, { target: 'terminal', beside: true, openLogbook: openTab })
+      else openTab()
+      return
+    }
     // follow the same Resume decision as the list's button, so Enter lands where
     // the setting says: the logbook when it can chat, a terminal otherwise
-    await resumeChat(s, {
-      beside,
-      openLogbook: () => {
-        openChatTab(ctx, s.id, beside)
-        // hand focus to the tab the editor's own way: left to the closing search
-        // box, focus sits nowhere the editor tracks and the next shortcut is lost
-        setTimeout(() => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'), 150)
-      },
-    })
+    await resumeChat(s, { openLogbook: openTab })
   }
   qp.onDidAccept(() => go(qp.selectedItems[0], false))
   qp.onDidTriggerItemButton(e => go(e.item, true))
