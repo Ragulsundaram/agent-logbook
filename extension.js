@@ -5,6 +5,8 @@ const scan = require('./scan')
 const mcp = require('./mcp-setup')
 const runner = require('./chat-runner')
 const rewind = require('./rewind')
+// where a brand-new chat opens, kept pure so it can be tested on its own
+const { newChatTarget } = require('./chat-target')
 // which files can go with a message, how big each kind may be, and the footer's items: the same rules the box uses
 const sharedRules = require('./media/shared-rules.js')
 
@@ -1583,6 +1585,53 @@ async function resumeInClaudeExtension (s) {
   await vscode.env.openExternal(uri)
 }
 
+/**
+ * Resume a chat the way the list's Resume button does, so the decision lives in
+ * one place for the webview and for Find a chat. The logbook is opened by the
+ * caller's `openLogbook`, which differs by surface (the sidebar posts to itself,
+ * a tab is opened by Find a chat); everything else - the terminal, the Claude
+ * extension, the Desktop app and the "running elsewhere" prompts - is here.
+ * `opts.target` is an explicit target (undefined means follow the setting),
+ * `opts.open` forces a chat already in the runner to open, and `opts.beside`
+ * only affects a terminal.
+ */
+async function resumeChat (s, opts = {}) {
+  const { target: asked, open = false, beside = false, openLogbook } = opts
+  const target = resolveTarget(s, asked)
+  // the default is the logbook, but a chat already running in one of this
+  // window's terminals is that terminal: show it rather than a copy
+  if (target === 'logbook' && !asked && live[s.id] && !runner.has(s.id)) {
+    const term = await terminalForSession(s.id, false)
+    if (term) { resumeInTerminal(s, false, term, beside); return }
+  }
+  if (target === 'logbook' || (runner.has(s.id) && (!asked || open))) {
+    await openLogbook()
+    return
+  }
+  // two Claudes writing one chat would tangle it, so the logbook's lets go first
+  if (runner.has(s.id)) {
+    const pick = await vscode.window.showWarningMessage(
+      'This chat is running in the logbook. Stop it there and open it elsewhere?', 'Stop and open', 'Cancel')
+    if (pick !== 'Stop and open') return
+    // at once: a Claude finishing its turn while the other starts would tangle the chat
+    runner.stop(s.id, true)
+    await new Promise(r => setTimeout(r, 1200))
+    delete live[s.id]
+  }
+  // running in one of this window's terminals is not a conflict - that
+  // terminal is the session, and resumeInTerminal just reveals it
+  const attached = target === 'terminal' ? await terminalForSession(s.id, false) : null
+  if (live[s.id] && !attached) {
+    const pick = await vscode.window.showWarningMessage(
+      'This chat is running outside this window. Claude will not attach twice.',
+      'Open anyway', 'Cancel')
+    if (pick !== 'Open anyway') return
+  }
+  if (target === 'claude') await resumeInClaudeExtension(s)
+  else if (target === 'desktop') await resumeInDesktop(s)
+  else resumeInTerminal(s, false, attached, beside)
+}
+
 // ------------------------------------------------------------------ chat here
 const CHAT_MODES = ['default', 'acceptEdits', 'plan', 'auto']
 // asks nothing at all: offered only once "Skip permission prompts" is on in Settings
@@ -1858,6 +1907,50 @@ async function newChatInSidebar () {
       if (again !== 'Try again') return false
     }
   } finally { SIDEBAR_ASKING = false }
+}
+
+/**
+ * "New chat" at the top of Find a chat. Where it starts the chat is the one decision in
+ * newChatTarget: the logbook's own chat when it can chat here, a terminal
+ * otherwise, with Resume set to "terminal" always a terminal.
+ */
+async function newChat () {
+  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+  const target = newChatTarget({
+    chatHere: cfg('chatHere', true),
+    trusted: folderTrusted(cwd),
+    resumeTarget: cfg('resumeTarget', 'logbook'),
+  })
+  if (target === 'logbook') { await newChatInSidebar(); return }
+  await newChatInTerminal(cwd)
+}
+
+/**
+ * A brand-new Claude chat in a terminal inside the editor, in `cwd` (the first
+ * workspace folder, or wherever a new terminal opens with none). It goes through
+ * the same terminal path every chat uses, so the layout setting applies and
+ * skipPermissions is honoured. The id is chosen here so Resume can find the
+ * terminal later from the launch rather than by asking claude. `post`, when
+ * given, is the view that asked, switched to the chat once its transcript lands.
+ */
+async function newChatInTerminal (cwd, post) {
+  const bin = claudeBin()
+  const sid = require('node:crypto').randomUUID()
+  const args = ['--session-id', sid]
+  if (cfg('skipPermissions', false)) args.push('--dangerously-skip-permissions')
+  const t = await openChatTerminal(bin
+    ? { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle'), shellPath: bin, shellArgs: args }
+    : { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle') })
+  LAUNCHED.set(t, sid)
+  t.show(false)
+  if (!bin) t.sendText(`claude --session-id ${sid}${skipFlag()}`)
+  if (post) {
+    // the panel follows the new chat: a placeholder now, the chat itself
+    // once the first message gives it a transcript
+    post({ type: 'pendingChat', id: sid })
+    followNewChat(sid, post, t)
+  }
+  return t
 }
 
 /** A new chat in the logbook: no Claude yet, it starts with the first message, under this id. */
@@ -2997,44 +3090,18 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             // a chat running here is already open for business: Resume just shows it.
             // A named place (a terminal, the app) is a move, and asks to stop it first.
             // Resume set to the logbook opens it the same way, with its message box ready
-            const target = resolveTarget(s, msg.target)
-            // the default is the logbook, but a chat already running in one of
-            // this window's terminals is that terminal: show it rather than a copy
-            if (target === 'logbook' && !msg.target && live[s.id] && !runner.has(s.id)) {
-              const term = await terminalForSession(s.id, false)
-              if (term) { resumeInTerminal(s, false, term); break }
-            }
-            if (target === 'logbook' || (runner.has(s.id) && (!msg.target || msg.open))) {
-              const q = typeof msg.q === 'string' ? msg.q.slice(0, 200) : ''
-              if (CHAT_TABS.has(s.id) || mode === 'board' || mode === 'chat') {
-                const tab = openChatTab(ctx, s.id, false)
-                // from a search result: the tab shows the chat at the match, as a list would
-                if (q && tab?.webview) tab.webview.postMessage({ type: 'openHere', id: s.id, q })
-              } else post({ type: 'openHere', id: s.id, q })
-              break
-            }
-            // two Claudes writing one chat would tangle it, so the logbook's lets go first
-            if (runner.has(s.id)) {
-              const pick = await vscode.window.showWarningMessage(
-                'This chat is running in the logbook. Stop it there and open it elsewhere?', 'Stop and open', 'Cancel')
-              if (pick !== 'Stop and open') return
-              // at once: a Claude finishing its turn while the other starts would tangle the chat
-              runner.stop(s.id, true)
-              await new Promise(r => setTimeout(r, 1200))
-              delete live[s.id]
-            }
-            // running in one of this window's terminals is not a conflict - that
-            // terminal is the session, and resumeInTerminal just reveals it
-            const attached = target === 'terminal' ? await terminalForSession(s.id, false) : null
-            if (live[msg.id] && !attached) {
-              const pick = await vscode.window.showWarningMessage(
-                'This chat is running outside this window. Claude will not attach twice.',
-                'Open anyway', 'Cancel')
-              if (pick !== 'Open anyway') return
-            }
-            if (target === 'claude') await resumeInClaudeExtension(s)
-            else if (target === 'desktop') await resumeInDesktop(s)
-            else resumeInTerminal(s, false, attached)
+            const q = typeof msg.q === 'string' ? msg.q.slice(0, 200) : ''
+            await resumeChat(s, {
+              target: msg.target,
+              open: msg.open,
+              openLogbook: () => {
+                if (CHAT_TABS.has(s.id) || mode === 'board' || mode === 'chat') {
+                  const tab = openChatTab(ctx, s.id, false)
+                  // from a search result: the tab shows the chat at the match, as a list would
+                  if (q && tab?.webview) tab.webview.postMessage({ type: 'openHere', id: s.id, q })
+                } else post({ type: 'openHere', id: s.id, q })
+              },
+            })
             break
           }
           case 'pin':
@@ -3118,20 +3185,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
               await newChatInSidebar()
               break
             }
-            const bin = claudeBin()
-            // the new chat's id is chosen here, so Resume can find its terminal
-            // later from the launch itself rather than by asking claude
-            const sid = require('node:crypto').randomUUID()
-            const t = await openChatTerminal(bin
-              ? { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle'), shellPath: bin, shellArgs: ['--session-id', sid] }
-              : { name: 'Claude', cwd, iconPath: new vscode.ThemeIcon('sparkle') })
-            LAUNCHED.set(t, sid)
-            t.show(false)
-            if (!bin) t.sendText(`claude --session-id ${sid}`)
-            // the panel follows the new chat: a placeholder now, the chat itself
-            // once the first message gives it a transcript
-            post({ type: 'pendingChat', id: sid })
-            followNewChat(sid, post, t)
+            await newChatInTerminal(cwd, post)
             break
           }
           case 'copy':
@@ -3596,7 +3650,6 @@ const plainLabel = t => noIcons(t || '(untitled)')
  */
 async function findChat (ctx) {
   const chats = scan.sessionList(live).sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
-  if (!chats.length) { vscode.window.showInformationMessage('No chats yet.'); return }
   const side = { iconPath: new vscode.ThemeIcon('split-horizontal'), tooltip: 'Open to the side' }
   const logo = {
     claude: vscode.Uri.joinPath(ctx.extensionUri, 'media', 'pick-claude.svg'),
@@ -3628,7 +3681,10 @@ async function findChat (ctx) {
     }
     return out
   }
-  const base = grouped(chats)
+  // a fresh chat first, where a new one goes (the logbook or a terminal); shown
+  // only before anything is typed, so Enter on a search still opens the top match
+  const fresh = { label: 'New chat', iconPath: new vscode.ThemeIcon('add'), description: 'start a new Claude chat', fresh: true }
+  const base = [fresh, ...grouped(chats)]
 
   const qp = vscode.window.createQuickPick()
   qp.title = 'Find a chat'
@@ -3688,24 +3744,32 @@ async function findChat (ctx) {
   const go = async (item, beside) => {
     qp.hide()
     if (!item) return
+    if (item.fresh) { await newChat(); return }
     const s = scan.index().find(x => x.id === item.s.id)
     if (!s) return
     seenChat(s.id)
-    if (s.provider !== 'codex') {
-      openChatTab(ctx, s.id, beside)
-      // hand focus to the tab the editor's own way: left to the closing search
-      // box, focus sits nowhere the editor tracks and the next shortcut is lost
-      setTimeout(() => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'), 150)
+    if (s.provider === 'codex') {
+      // a Codex chat only continues in a terminal: the one already running it, if there is one
+      const attached = await terminalForSession(s.id, false)
+      if (live[s.id] && !attached) {
+        const pick = await vscode.window.showWarningMessage(
+          'This chat is running outside this window. Codex will not attach twice.', 'Open anyway', 'Cancel')
+        if (pick !== 'Open anyway') return
+      }
+      resumeInTerminal(s, false, attached)
       return
     }
-    // a Codex chat only continues in a terminal: the one already running it, if there is one
-    const attached = await terminalForSession(s.id, false)
-    if (live[s.id] && !attached) {
-      const pick = await vscode.window.showWarningMessage(
-        'This chat is running outside this window. Codex will not attach twice.', 'Open anyway', 'Cancel')
-      if (pick !== 'Open anyway') return
-    }
-    resumeInTerminal(s, false, attached)
+    // follow the same Resume decision as the list's button, so Enter lands where
+    // the setting says: the logbook when it can chat, a terminal otherwise
+    await resumeChat(s, {
+      beside,
+      openLogbook: () => {
+        openChatTab(ctx, s.id, beside)
+        // hand focus to the tab the editor's own way: left to the closing search
+        // box, focus sits nowhere the editor tracks and the next shortcut is lost
+        setTimeout(() => vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'), 150)
+      },
+    })
   }
   qp.onDidAccept(() => go(qp.selectedItems[0], false))
   qp.onDidTriggerItemButton(e => go(e.item, true))
