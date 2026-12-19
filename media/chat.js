@@ -116,14 +116,14 @@ function whereRunning (id) {
  */
 function chatMount () {
   if (BOARD_MODE) return
-  if (!chatOn()) {
+  const t = chatOn() && chatTarget()
+  if (!t) {
+    // A late update from the previous chat must not attach its live area to a read-only chat.
     // the status, model, mode and live area were moved out of the box: they go too
     // an Enter left waiting for files does not go once the box is back: you send again
     if (COMPOSER) { callOffSend(COMPOSER.id); refreshPoints(COMPOSER); for (const n of [COMPOSER.root, COMPOSER.live, COMPOSER.status, COMPOSER.model, COMPOSER.mode]) n.remove(); COMPOSER = null }
     return
   }
-  const t = chatTarget()
-  if (!t) return
   const d = $('#detail')
   const fresh = !COMPOSER || COMPOSER.id !== t.id
   // another chat on screen: an Enter the last one left waiting for its files does not go

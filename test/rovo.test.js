@@ -77,6 +77,39 @@ test('Rovo CLI history stays local to the read-only view', t => {
   fs.writeFileSync(file, '{')
   assert.equal(find('flower').matches, 0)
   save(ctx)
+
+  // A newer Rovo hit must not take a place in Find a Chat or another source's page.
+  const project = path.join(home, '.claude', 'projects', 'garden')
+  const codex = path.join(home, '.codex', 'sessions', '2025', '01', '01')
+  fs.mkdirSync(project, { recursive: true })
+  fs.mkdirSync(codex, { recursive: true })
+  const timestamp = '2025-01-01T00:00:00Z'
+  fs.writeFileSync(path.join(project, uuid + '.jsonl'), JSON.stringify({
+    type: 'user', timestamp, cwd: home, message: { role: 'user', content: 'Yellow flower' },
+  }) + '\n')
+  const other = '6b736362-441b-432c-8481-2e473b185605'
+  fs.writeFileSync(path.join(codex, 'rollout-' + other + '.jsonl'), [
+    { type: 'session_meta', timestamp, payload: { id: other, cwd: home } },
+    { type: 'response_item', timestamp, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Red flower' }] } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  assert.equal(scan.index(true).length, 2)
+  assert.deepEqual(scan.search('flower').chats.map(c => c.provider).sort(), ['claude', 'codex'])
+  fs.utimesSync(file, new Date(response.timestamp), new Date(response.timestamp))
+  const first = scan.search('flower', { includeRovo: true, limit: 1 })
+  assert.equal(first.chats[0].id, id)
+  assert.equal(first.truncated, true)
+  assert.equal(find('flower').matches, 3)
+  for (const source of ['claude', 'codex', 'rovo']) {
+    const streamed = []
+    const page = scan.search('flower', {
+      source, includeRovo: true, limit: 1,
+      onChat: (chat, at) => streamed.push([chat.provider, at]),
+    })
+    assert.deepEqual(streamed, [[source, { scanned: 1, matches: 1, total: 1 }]])
+    assert.deepEqual(page.chats.map(c => c.provider), [source])
+    assert.equal(page.truncated, false)
+  }
+
   fs.unlinkSync(meta)
   assert.equal(scan.rovoTranscript(id), null)
   if (process.platform !== 'win32') {

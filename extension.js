@@ -205,18 +205,22 @@ function searcher () {
  * sent, so two chats clicked in turn arrive in turn. If the worker is gone, the
  * read happens here as it used to.
  */
-// Two lanes. The live refresh of a running chat re-reads the whole of it about
+// The live refresh of a running chat re-reads the whole of it about
 // once a second, and a long chat takes most of that second to read: in one lane,
 // opening any other chat waited behind those reads. It gets a lane of its own.
-const CHATW = { main: null, live: null }
+// A sweep of Rovo snapshots must not queue ahead of a click to open a chat either.
+const CHATW = { main: null, live: null, rovo: null }
 let chatSeq = 0
 const chatWaiting = new Map()       // id -> { fn, args, resolve }
-const chatHere = (fn, args) => { try { return scan[fn](...args) } catch { return null } }
+const chatHere = (fn, args) => {
+  if (fn === 'rovoSessions') return null   // never run a full sweep on the extension host
+  try { return scan[fn](...args) } catch { return null }
+}
 
 function chatWorker (lane = 'main') {
   if (CHATW[lane]) return CHATW[lane]
   const { Worker } = require('node:worker_threads')
-  const w = new Worker(path.join(__dirname, 'chat-worker.js'))
+  const w = new Worker(path.join(__dirname, 'chat-worker.js'), { workerData: lane })
   const mine = new Set()            // calls sent to this worker, answered here if it dies
   w.mine = mine
   const fail = () => {
@@ -255,14 +259,14 @@ function callOn (lane, fn, args) {
 const chatCall = (fn, ...args) => callOn('main', fn, args)
 const liveCall = (fn, ...args) => callOn('live', fn, args)
 
-function runSearch (q, post, limit, who = post) {
+function runSearch (q, post, limit, who = post, { source = 'all', includeRovo = false } = {}) {
   // the webview asks for more chats 60 at a time; it is still a message, so bound it
   limit = Math.min(5000, Math.max(60, Math.floor(+limit) || 60))
   const id = ++searchSeq
   searchLatest.set(who, id)
   let w
   try { w = searcher() } catch {
-    post({ type: 'results', q, data: scan.search(q, { limit, includeRovo: true }) })    // no worker, do it here
+    post({ type: 'results', q, data: scan.search(q, { limit, source, includeRovo }) })    // no worker, do it here
     return
   }
   const found = [], t0 = Date.now()
@@ -286,7 +290,7 @@ function runSearch (q, post, limit, who = post) {
     if (m.chat) post({ type: 'results', q, chat: m.chat, at: m.at })
     else post({ type: 'results', q, data: m.data })
   })
-  w.postMessage({ type: 'search', q, id, limit })
+  w.postMessage({ type: 'search', q, id, limit, source, includeRovo })
 }
 
 // every folder this window has open: a multi-root workspace has several, and
@@ -300,7 +304,7 @@ const VIEWS = new Set()
 const broadcast = m => { for (const post of VIEWS) post(m) }
 
 async function refreshRovo (post) {
-  const data = await chatCall('rovoSessions') || []
+  const data = scan.hasRovo() ? await callOn('rovo', 'rovoSessions', []) || [] : []
   post({ type: 'rovoSessions', data })
   return data.length
 }
@@ -2535,9 +2539,11 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
               })
             }
             break
-          case 'search':
-            runSearch(msg.q, post, msg.limit)
+          case 'search': {
+            const source = ['claude', 'codex', 'rovo'].includes(msg.source) ? msg.source : 'all'
+            runSearch(msg.q, m => post({ ...m, source }), msg.limit, post, { source, includeRovo: true })
             break
+          }
           case 'memories':
             post({ type: 'memories', data: scan.memories() })
             break

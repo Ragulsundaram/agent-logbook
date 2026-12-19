@@ -1,6 +1,6 @@
 # Security
 
-Agent Logbook reads your Claude Code, Codex and Rovo CLI transcripts, which can contain
+Agent Logbook reads your Claude Code and Codex transcripts, which can contain
 code, secrets and private conversations. This page says exactly what it can
 reach, so you or your security team can check it.
 
@@ -9,7 +9,6 @@ reach, so you or your security team can check it.
 | | What | Why |
 |---|---|---|
 | Reads | `~/.claude/projects`, `~/.codex/sessions` | The transcripts it lists, searches and shows |
-| Reads | `~/.rovo/sessions/<uuid>/metadata.json` and `session_context.json` | Read-only Rovo history for the chat list and search, excluded from MCP and the on-disk search index |
 | Reads | `~/.claude/**/memory`, `~/.codex/memories` | Memory notes shown next to chats |
 | Reads | Your Claude OAuth token (macOS Keychain, or `~/.claude/.credentials.json`) | To ask Anthropic for your plan usage, the same request Claude Code makes |
 | Writes | Its own cache and flags under `~/.claude` | Speed and settings |

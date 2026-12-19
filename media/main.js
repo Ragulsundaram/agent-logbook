@@ -465,7 +465,7 @@ function renderSources () {
     const k = s.provider || 'claude'
     counts.set(k, (counts.get(k) || 0) + 1)
   }
-  if (counts.size < 2) { host.hidden = true; SOURCE = 'all'; return }
+  if (counts.size < 2) { host.hidden = true; selectSource('all'); return }
   host.hidden = false
   // marks only, no label: it shares a row with the search box and the marks
   // already say which sources are in play
@@ -484,7 +484,7 @@ function renderSources () {
     const row = (key, label, n, ico) => {
       const b = el('button', 'menuitem' + (SOURCE === key ? ' on' : ''))
       b.append(ico, el('span', '', label), el('em', '', String(n)))
-      b.onclick = () => { SOURCE = key; menu.remove(); SHOWN.clear(); renderSources(); renderList() }
+      b.onclick = () => { menu.remove(); selectSource(key); renderList() }
       menu.appendChild(b)
     }
     row('all', 'All sources', total, icon('list', 'mico'))
@@ -602,6 +602,13 @@ function dismissOn (menu, close) {
 // Two independent axes: the group chips say which chats, the source button
 // says which CLI wrote them. A chat has to pass both.
 let SOURCE = 'all'
+function selectSource (key) {
+  if (SOURCE === key) return
+  SOURCE = key
+  SHOWN.clear()
+  OPENHITS.clear()
+  queueSearch()
+}
 const matches = s =>
   (SOURCE === 'all' || (s.provider || 'claude') === SOURCE) &&
   (FILTER === 'all' ? true : FILTER === 'pinned' ? s.pinned : s.group === FILTER)
@@ -1023,7 +1030,7 @@ function messageMatches (q) {
       SEARCH_LIMIT = RESULTS.chats.length + 60
       RESULTS.streaming = true
       renderList()
-      send({ type: 'search', q: RESULTS.q, limit: SEARCH_LIMIT })
+      send({ type: 'search', q: RESULTS.q, limit: SEARCH_LIMIT, source: SOURCE })
     }
     wrap.appendChild(more)
   }
@@ -1131,17 +1138,18 @@ function chatRow (s) {
   return r
 }
 let searchTimer = null
-$('#q').oninput = () => {
+function queueSearch () {
   const q = $('#q').value.trim()
   $('#qclear').hidden = !q
   RESULTS = null
+  SEARCHING = ''
   SEARCH_LIMIT = 60
-  renderList()                       // titles filter as you type
   clearTimeout(searchTimer)
   if (q.length < 2) return
   // reading 389MB is not something to do on every keystroke
-  searchTimer = setTimeout(() => { SEARCHING = q; renderList(); send({ type: 'search', q, limit: SEARCH_LIMIT }) }, 350)
+  searchTimer = setTimeout(() => { SEARCHING = q; renderList(); send({ type: 'search', q, limit: SEARCH_LIMIT, source: SOURCE }) }, 350)
 }
+$('#q').oninput = () => { queueSearch(); renderList() }   // titles filter as you type
 $('#qclear').onclick = () => {
   clearTimeout(searchTimer)
   RESULTS = null; SEARCHING = ''; SEARCH_LIMIT = 60; OPENHITS.clear()
@@ -3644,6 +3652,7 @@ window.addEventListener('message', e => {
   if (m.type === 'image') putImage(m)
   if (m.type === 'resources') { RES = m.data; paintResources(); if (BOARD_MODE) paintBoardRes() }
   if (m.type === 'results') {
+    if (m.source !== SOURCE) return    // the same query can still be streaming for the previous source
     // results stream in one chat at a time; the last message carries the totals
     const q = ($('#q').value || '').trim().toLowerCase()
     // an answer to something since typed over. Compared without case: the query

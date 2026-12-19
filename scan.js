@@ -328,10 +328,14 @@ let memo = null, memoAt = 0
 const ROVO = path.join(HOME, '.rovo', 'sessions')
 const ROVO_ID = /^rovo:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i
 
+function hasRovo () {
+  try { return fs.lstatSync(ROVO).isDirectory() } catch { return false }
+}
+
 function rovoRefs () {
   const out = []
   try {
-    if (!fs.lstatSync(ROVO).isDirectory()) return out
+    if (!hasRovo()) return out
     for (const d of fs.readdirSync(ROVO, { withFileTypes: true })) {
       const id = 'rovo:' + d.name
       if (!d.isDirectory() || !ROVO_ID.test(id)) continue
@@ -350,7 +354,7 @@ function rovoTranscript (id) {
   if (!uuid) return null
   const dir = path.join(ROVO, uuid)
   try {
-    if (!fs.lstatSync(ROVO).isDirectory() || !fs.lstatSync(dir).isDirectory()) return null
+    if (!hasRovo() || !fs.lstatSync(dir).isDirectory()) return null
     const file = path.join(dir, 'session_context.json')
     const meta = path.join(dir, 'metadata.json')
     const st = fs.lstatSync(file)
@@ -1383,10 +1387,15 @@ function warmSearch () {
 // `sanitize` (used by the MCP server to redact secrets) runs BEFORE matching,
 // not just before display: matching the raw text and hiding it afterwards lets
 // a caller read a secret out letter by letter from which chats come back.
-function search (q, { limit = 60, perChat = 6, onChat = null, sanitize = null, includeRovo = false } = {}) {
+function search (q, { limit = 60, perChat = 6, onChat = null, sanitize = null, includeRovo = false, source = 'all' } = {}) {
   const started = Date.now()
   const needle = String(q || '').trim().toLowerCase()
-  const all = includeRovo ? index().concat(rovoRefs()).sort((a, b) => b.lastTs - a.lastTs) : index()
+  // Filter before counting, streaming or limiting matches. Only the webview opts in to Rovo.
+  let all = source === 'rovo' ? [] : index()
+  if (source !== 'all') all = all.filter(s => (s.provider || 'claude') === source)
+  if (includeRovo && (source === 'all' || source === 'rovo')) {
+    all = all.concat(rovoRefs()).sort((a, b) => b.lastTs - a.lastTs)
+  }
   if (needle.length < 2) {
     return { q: needle, chats: [], scanned: 0, total: all.length, matches: 0, ms: 0, truncated: false }
   }
@@ -3171,7 +3180,7 @@ try {
 } catch {}
 
 module.exports = {
-  rovoSessions, rovoTranscript,
+  hasRovo, rovoSessions, rovoTranscript,
   writePrivate, mkdirPrivate, board, textOf, summariseForTest: summariseFile, setBin, index, rescan, search, warmSearch, liveSessionsAsync, resourcesAsync, sessionForPid, livePids, editAt, rename, agents: subAgents, agentTranscript, streaks, analytics, dashboard, branchMap, brief, isFlagged, livePid,
   readOnlyCache, saveCacheNow, groups, groupsFor, editGroups, projectName, refreshUsage, setFlag, trash, trashedList, restore, transcriptQuick, codexLiveAsync, imageAt, liveSessions, memories, transcript, sessionList, stats, trend, limits, toMarkdown, HOME,
   summariseCodexForTest: summariseCodex, headForTest: headOf, withAgentsForTest: withAgents, prettyModel }
