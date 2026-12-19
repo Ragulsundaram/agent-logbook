@@ -100,7 +100,10 @@ function watchTranscripts (ctx) {
       const [sid, aid] = id.split('#')
       if (!ids.has(id) && !(aid && (ids.has('agent-' + aid) || ids.has(sid)))) continue
       const gen = opened.get(post)
-      if (!fresh.has(id)) fresh.set(id, aid ? liveCall('agentTranscript', sid, aid) : liveCall('transcript', id))
+      if (!fresh.has(id)) {
+        const reader = id.startsWith('rovo:') ? 'rovoTranscript' : 'transcript'
+        fresh.set(id, aid ? liveCall('agentTranscript', sid, aid) : liveCall(reader, id))
+      }
       const data = await fresh.get(id)
       if (open.get(post) !== id) continue        // moved to another chat meanwhile
       // reopened meanwhile: that read is newer than this one, so this one stays unposted
@@ -259,7 +262,7 @@ function runSearch (q, post, limit, who = post) {
   searchLatest.set(who, id)
   let w
   try { w = searcher() } catch {
-    post({ type: 'results', q, data: scan.search(q, { limit }) })    // no worker, do it here
+    post({ type: 'results', q, data: scan.search(q, { limit, includeRovo: true }) })    // no worker, do it here
     return
   }
   const found = [], t0 = Date.now()
@@ -295,6 +298,12 @@ const AGENT_NAV = new WeakMap()        // view -> its newest agent request, so a
 // every open view - the sidebar and any editor tabs - so a refresh reaches all of them
 const VIEWS = new Set()
 const broadcast = m => { for (const post of VIEWS) post(m) }
+
+async function refreshRovo (post) {
+  const data = await chatCall('rovoSessions') || []
+  post({ type: 'rovoSessions', data })
+  return data.length
+}
 
 function refreshLive (post) {
   try { live = scan.liveSessions() } catch { live = {} }
@@ -2254,6 +2263,8 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
     w.onDidReceiveMessage(async msg => {
       // the Rewind tab shares this handler for its own few messages and nothing else
       if (mode === 'rewind' && !REWIND_MESSAGES.has(msg?.type)) return
+      // Rovo ids belong to the reader only, never a chat or terminal action.
+      if (typeof msg.id === 'string' && msg.id.startsWith('rovo:') && msg.type !== 'session') return
       try {
         switch (msg.type) {
           case 'limitDismiss':
@@ -2286,6 +2297,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             post({ type: 'unread', ids: [...FINISHED.keys()] })
             post({ type: 'chatCutoff', ids: Object.keys(cutoffs()) })
             post({ type: 'rewindCard', year: rewindCardYear(ctx) })
+            if (!mode || mode === 'sidebar') await refreshRovo(post)
             break
           case 'rewind':
             openRewind(ctx, '', msg.year)
@@ -2330,8 +2342,9 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             // quick = only what changed on disk; deep = re-parse every transcript
             const n = scan.rescan(msg.deep)
             refreshLive(broadcast)
+            const rovo = await refreshRovo(broadcast)
             vscode.window.setStatusBarMessage(
-              `$(check) ${msg.deep ? 'Full scan' : 'Scan'}: ${n} chats`, 2500)
+              `$(check) ${msg.deep ? 'Full scan' : 'Scan'}: ${n + rovo} chats`, 2500)
             break
           }
           case 'dashboard':
@@ -3475,6 +3488,7 @@ const READY = new Map()   // id -> { at, data }
 const LOADING = new Map()  // id -> the read already under way, so a click joins it
 const WHOLE = new Map()    // id -> a whole-chat read under way after its quick copy
 function transcriptSoon (id) {
+  if (typeof id === 'string' && id.startsWith('rovo:')) return chatCall('rovoTranscript', id)
   const hit = READY.get(id)
   if (hit && Date.now() - hit.at < 8000) return hit.data
   // a click right after the hover started a read: wait for that one, not a second
@@ -4033,11 +4047,12 @@ function activate (ctx) {
         fillChatTab(ctx, panel, id)
       },
     }),
-    vscode.commands.registerCommand('claudeHistory.refresh', () => {
+    vscode.commands.registerCommand('claudeHistory.refresh', async () => {
       scan.index(true)                       // re-read every transcript from disk
       refreshLive(broadcast)                 // which chats are running right now
       WATCH?.refreshOpen()                   // and any chat that is open, in place
       pushLimits(broadcast, 0, true)         // and ask Anthropic for the usage again
+      await refreshRovo(broadcast)
       vscode.window.setStatusBarMessage('$(check) Agent Logbook refreshed', 2000)
     }),
   )

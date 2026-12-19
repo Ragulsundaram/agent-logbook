@@ -40,6 +40,7 @@ const clock = ts => {
 }
 
 let SESSIONS = [], MEM = [], days = 1
+let ROVO_SESSIONS = []
 let TRASHED = []                                 // deleted chats, kept on disk until restored
 let CUR = null, hits = [], hitAt = -1
 let HERE = new Set()                           // the folders this window has open
@@ -180,14 +181,16 @@ const svgFrom = markup => {
 // already carries a title and a time
 const SOURCES = {
   claude: { label: 'Claude Code', draw: () => icon('sparkle', 'spark-ico') },
+  rovo: { label: 'Rovo CLI', draw: () => icon('history') },
   // each copy gets its own gradient id: with one shared id, a copy on a hidden
   // page held the only definition and every other copy drew without colour
   codex: { label: 'Codex', draw: () => svgFrom(CODEX_SVG.replace(/chx-codex-grad/g, `chx-codex-grad-${++CODEX_N}`)) },
 }
+const speaker = provider => provider === 'rovo' ? 'Rovo' : provider === 'codex' ? 'Codex' : 'Claude'
 const sourceIcon = provider => {
   const key = SOURCES[provider] ? provider : 'claude'
   const g = SOURCES[key].draw()
-  g.setAttribute('class', key === 'codex' ? 'codex-ico' : 'spark-ico')
+  g.setAttribute('class', key === 'codex' ? 'codex-ico' : key === 'rovo' ? 'spark-ico outline' : 'spark-ico')
   const tip = document.createElementNS('http://www.w3.org/2000/svg', 'title')
   tip.textContent = SOURCES[key].label
   g.appendChild(tip)
@@ -980,7 +983,8 @@ function messageMatches (q) {
     }
     const open = el('button', 'fopen', 'Open')
     open.onclick = e => { e.stopPropagation(); openAt(c.id, q) }
-    head.append(resume, open)
+    if (c.provider !== 'rovo') head.appendChild(resume)
+    head.appendChild(open)
 
     const facts = el('div', 'ffacts')
     facts.append(el('span', '', clock(c.lastTs)),
@@ -993,7 +997,7 @@ function messageMatches (q) {
     chev.textContent = hits.hidden ? '›' : '⌄'
     for (const h of c.hits) {
       const line = el('div', 'fhit' + (h.role === 'user' ? ' you' : ''))
-      const ai = c.provider === 'codex' ? 'Codex' : 'Claude'
+      const ai = speaker(c.provider)
       const WHO = { user: 'You', assistant: ai, agent: 'Agent', session: 'Session' }
       line.append(el('span', 'who', WHO[h.role] || ai), mark(h.text, q))
       line.onclick = () => openAt(c.id, q)
@@ -1080,6 +1084,12 @@ function chatRow (s) {
   const rb = resBadge(s.id)
   if (rb) r.appendChild(rb)
   r.appendChild(el('span', 'age', ago(s.lastTs) + ' ago'))
+
+  if (s.provider === 'rovo') {
+    r.title = chatFacts(s)
+    r.onclick = () => send({ type: 'session', id: s.id })
+    return r
+  }
 
   // on hover the actions take the age's place; the dot keeps its own spot at the end, so it never moves
   const acts = el('div', 'rowacts')
@@ -1287,6 +1297,7 @@ const agentSpan = a => {
 
 /** The line under a chat's title: its model, then its numbers. */
 function chatFacts (t) {
+  if (t.provider === 'rovo') return `Rovo CLI · ${t.messages} messages · read-only`
   if (t.isAgent) return agentFacts(t)
   // replies name the plain model; the 1M window is known from the chat, not the name
   const m = t.info?.model ? modelName(t.info.model) : ''
@@ -1573,7 +1584,8 @@ function renderBlocks (t, blocks, from, body, to = blocks.length, before = null)
         }))
       }
       // today's messages show just the time; the full date is on hover
-      const who = el('span', 'whot', (turn.role === 'user' ? 'You' : t.provider === 'codex' ? 'Codex' : 'Claude') + (turn.ts ? ' · ' + msgClock(turn.ts) : ''))
+      const ai = speaker(t.provider)
+      const who = el('span', 'whot', (turn.role === 'user' ? 'You' : ai) + (turn.ts ? ' · ' + msgClock(turn.ts) : ''))
       if (turn.ts) who.title = clock(turn.ts)
       when.appendChild(who)
       w.appendChild(when)
@@ -1827,7 +1839,8 @@ function showDetail (t, live) {
   // copy's messages were numbered from its own start, and held where the reader is
   const fill = !!(live && CUR && CUR.id === t.id && CUR.part && !t.part)
   if (fill && fillInPlace(t)) return
-  if (live && !fill && CUR && CUR.id === t.id && !$('#detail').hidden && updateLive(t)) return
+  // A rewritten Rovo snapshot can change text without changing the block lengths.
+  if (live && !fill && t.provider !== 'rovo' && CUR && CUR.id === t.id && !$('#detail').hidden && updateLive(t)) return
   document.querySelectorAll('body > .menu').forEach(m => m.remove())
   // a live append re-renders the chat, so hold the reading position across it
   const msgs = live && $('.msgs')
@@ -1861,8 +1874,10 @@ function showDetail (t, live) {
   const h = el('h2', '', t.title || '(untitled)')
   top.append(back, h)
   const codex = t.provider === 'codex'
+  const rovo = t.provider === 'rovo'
   if (codex) top.appendChild(sourceIcon('codex'))
-  if (isAgent) {
+  if (rovo) top.appendChild(sourceIcon('rovo'))
+  else if (isAgent) {
     if (t.agentType) top.appendChild(el('span', 'atype', t.agentType))
     top.appendChild(el('span', 'astate ' + statusClass(t.status), t.status))
   } else {
@@ -1875,6 +1890,7 @@ function showDetail (t, live) {
   }
   // a new chat without leaving this one for the list
   const fresh = el('button', 'iconbtn newinchat')
+  fresh.hidden = rovo
   fresh.appendChild(icon('plus'))
   fresh.title = 'New chat'
   fresh.setAttribute('aria-label', 'New chat')
@@ -1925,7 +1941,14 @@ function showDetail (t, live) {
   }
 
   // an agent thread has none of this: it cannot be resumed, forked or renamed
-  if (isAgent) head.appendChild(agentActs(t))
+  if (rovo) {
+    const reload = el('button', 'iconbtn')
+    reload.appendChild(icon('reload'))
+    reload.title = 'Reload this chat'
+    reload.setAttribute('aria-label', reload.title)
+    reload.onclick = () => send({ type: 'session', id: t.id })
+    top.appendChild(reload)
+  } else if (isAgent) head.appendChild(agentActs(t))
   else if (CFG.chatHere !== false && !codex) {
     // chatting here, the box under the chat is the main action: the rest goes in
     // one menu on the title row instead of a toolbar that took 50-90px of a narrow panel
@@ -2060,7 +2083,7 @@ function showDetail (t, live) {
   paintFold()
   find.append(fi, cnt)
   top.insertBefore(findBtn, fresh)
-  top.insertBefore(foldAll, fresh)
+  if (!rovo) top.insertBefore(foldAll, fresh)
   if (top.querySelector('.moremenu')) foldAll.hidden = true      // it lives in the ⋯ menu there
   head.appendChild(find)
   d.appendChild(head)
@@ -2133,7 +2156,7 @@ function showDetail (t, live) {
   d.appendChild(stage)
 
   tips(d)                                // the chat toolbar
-  d.appendChild(footer(t))
+  if (!rovo) d.appendChild(footer(t))
 
   if (live) {
     // put the reader back: pinned to the end if that is where they were
@@ -3587,8 +3610,11 @@ window.addEventListener('message', e => {
     TRASHED = m.data
     if ($('#detail').hidden) liveRender()
   }
-  if (m.type === 'sessions') {
-    SESSIONS = m.data
+  if (m.type === 'sessions' || m.type === 'rovoSessions') {
+    // Live Claude and Codex updates must not drop the last Rovo scan.
+    if (m.type === 'rovoSessions') ROVO_SESSIONS = m.data
+    const regular = m.type === 'sessions' ? m.data : SESSIONS.filter(s => s.provider !== 'rovo')
+    SESSIONS = regular.concat(ROVO_SESSIONS)
     if ($('#detail').hidden) liveRender()
     else paintRunner()
   }

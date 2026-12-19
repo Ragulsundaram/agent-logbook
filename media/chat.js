@@ -77,7 +77,7 @@ function chatTarget () {
   const d = $('#detail')
   if (!d || d.hidden) return null
   if (CUR) {
-    if (CUR.isAgent || CUR.provider === 'codex') return null
+    if (CUR.isAgent || CUR.provider === 'codex' || CUR.provider === 'rovo') return null
     return { id: CUR.id }
   }
   if (PENDING_CHAT && CHAT.here.has(PENDING_CHAT)) return { id: PENDING_CHAT, pending: true }

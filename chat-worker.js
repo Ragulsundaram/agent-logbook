@@ -12,7 +12,7 @@ scan.readOnlyCache()          // the extension keeps the chat-list cache; this t
 // read the chat list once at start, so the first chat opened does not wait for it
 try { scan.index() } catch {}
 
-const CALLS = new Set(['transcript', 'transcriptQuick', 'agentTranscript', 'imageAt', 'editAt'])
+const CALLS = new Set(['transcript', 'transcriptQuick', 'agentTranscript', 'rovoSessions', 'rovoTranscript', 'imageAt', 'editAt'])
 
 parentPort.on('message', msg => {
   if (!msg || !CALLS.has(msg.fn)) return
@@ -20,7 +20,7 @@ parentPort.on('message', msg => {
     let data = scan[msg.fn](...msg.args)
     // a chat this thread has not seen yet: a new one started after its last look
     // (an agent with nothing written yet in a listed chat is not one: rescanning would not find it)
-    if (data == null && !['imageAt', 'editAt'].includes(msg.fn) &&
+    if (data == null && !['imageAt', 'editAt', 'rovoTranscript'].includes(msg.fn) &&
         !(msg.fn === 'agentTranscript' && scan.index().some(s => s.id === msg.args[0]))) {
       scan.index(true)
       data = scan[msg.fn](...msg.args)
