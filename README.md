@@ -104,6 +104,11 @@ starts where your history on this computer starts, which the opening slide says.
 Claude's. Rollouts that are imported copies of Claude transcripts are skipped
 rather than counted twice.
 
+**Rovo CLI (read-only).** Browse local Rovo chats in the same list and search
+typed prompts and text replies. Use Refresh to pick up new sessions or Reload
+in an open chat to read a newer snapshot. Tool calls and attachments are
+omitted. Rovo chats stay out of the MCP server, usage totals and Rewind.
+
 ## Requirements
 
 - VS Code 1.94 or later, or any editor built on it - Cursor, Windsurf, VSCodium
@@ -121,6 +126,7 @@ It is worth being explicit, because two of these would look alarming if you
 found them rather than read them here.
 
 **Reads** `~/.claude/projects` and `~/.codex/sessions` for transcripts,
+`metadata.json` and `session_context.json` under `~/.rovo/sessions/<uuid>/` for Rovo history,
 `~/.claude/**/memory` and `~/.codex/memories` for notes, and your Claude OAuth
 token from where Claude Code keeps it (the macOS Keychain, or its credentials file elsewhere) so it can ask Anthropic for your current plan
 usage - the same request Claude Code itself makes. The token is never stored or

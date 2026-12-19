@@ -100,7 +100,10 @@ function watchTranscripts (ctx) {
       const [sid, aid] = id.split('#')
       if (!ids.has(id) && !(aid && (ids.has('agent-' + aid) || ids.has(sid)))) continue
       const gen = opened.get(post)
-      if (!fresh.has(id)) fresh.set(id, aid ? liveCall('agentTranscript', sid, aid) : liveCall('transcript', id))
+      if (!fresh.has(id)) {
+        const reader = id.startsWith('rovo:') ? 'rovoTranscript' : 'transcript'
+        fresh.set(id, aid ? liveCall('agentTranscript', sid, aid) : liveCall(reader, id))
+      }
       const data = await fresh.get(id)
       if (open.get(post) !== id) continue        // moved to another chat meanwhile
       // reopened meanwhile: that read is newer than this one, so this one stays unposted
@@ -202,18 +205,22 @@ function searcher () {
  * sent, so two chats clicked in turn arrive in turn. If the worker is gone, the
  * read happens here as it used to.
  */
-// Two lanes. The live refresh of a running chat re-reads the whole of it about
+// The live refresh of a running chat re-reads the whole of it about
 // once a second, and a long chat takes most of that second to read: in one lane,
 // opening any other chat waited behind those reads. It gets a lane of its own.
-const CHATW = { main: null, live: null }
+// A sweep of Rovo snapshots must not queue ahead of a click to open a chat either.
+const CHATW = { main: null, live: null, rovo: null }
 let chatSeq = 0
 const chatWaiting = new Map()       // id -> { fn, args, resolve }
-const chatHere = (fn, args) => { try { return scan[fn](...args) } catch { return null } }
+const chatHere = (fn, args) => {
+  if (fn === 'rovoSessions') return null   // never run a full sweep on the extension host
+  try { return scan[fn](...args) } catch { return null }
+}
 
 function chatWorker (lane = 'main') {
   if (CHATW[lane]) return CHATW[lane]
   const { Worker } = require('node:worker_threads')
-  const w = new Worker(path.join(__dirname, 'chat-worker.js'))
+  const w = new Worker(path.join(__dirname, 'chat-worker.js'), { workerData: lane })
   const mine = new Set()            // calls sent to this worker, answered here if it dies
   w.mine = mine
   const fail = () => {
@@ -252,14 +259,14 @@ function callOn (lane, fn, args) {
 const chatCall = (fn, ...args) => callOn('main', fn, args)
 const liveCall = (fn, ...args) => callOn('live', fn, args)
 
-function runSearch (q, post, limit, who = post) {
+function runSearch (q, post, limit, who = post, { source = 'all', includeRovo = false } = {}) {
   // the webview asks for more chats 60 at a time; it is still a message, so bound it
   limit = Math.min(5000, Math.max(60, Math.floor(+limit) || 60))
   const id = ++searchSeq
   searchLatest.set(who, id)
   let w
   try { w = searcher() } catch {
-    post({ type: 'results', q, data: scan.search(q, { limit }) })    // no worker, do it here
+    post({ type: 'results', q, data: scan.search(q, { limit, source, includeRovo }) })    // no worker, do it here
     return
   }
   const found = [], t0 = Date.now()
@@ -283,7 +290,7 @@ function runSearch (q, post, limit, who = post) {
     if (m.chat) post({ type: 'results', q, chat: m.chat, at: m.at })
     else post({ type: 'results', q, data: m.data })
   })
-  w.postMessage({ type: 'search', q, id, limit })
+  w.postMessage({ type: 'search', q, id, limit, source, includeRovo })
 }
 
 // every folder this window has open: a multi-root workspace has several, and
@@ -295,6 +302,12 @@ const AGENT_NAV = new WeakMap()        // view -> its newest agent request, so a
 // every open view - the sidebar and any editor tabs - so a refresh reaches all of them
 const VIEWS = new Set()
 const broadcast = m => { for (const post of VIEWS) post(m) }
+
+async function refreshRovo (post) {
+  const data = scan.hasRovo() ? await callOn('rovo', 'rovoSessions', []) || [] : []
+  post({ type: 'rovoSessions', data })
+  return data.length
+}
 
 function refreshLive (post) {
   try { live = scan.liveSessions() } catch { live = {} }
@@ -2254,6 +2267,8 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
     w.onDidReceiveMessage(async msg => {
       // the Rewind tab shares this handler for its own few messages and nothing else
       if (mode === 'rewind' && !REWIND_MESSAGES.has(msg?.type)) return
+      // Rovo ids belong to the reader only, never a chat or terminal action.
+      if (typeof msg.id === 'string' && msg.id.startsWith('rovo:') && msg.type !== 'session') return
       try {
         switch (msg.type) {
           case 'limitDismiss':
@@ -2286,6 +2301,7 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             post({ type: 'unread', ids: [...FINISHED.keys()] })
             post({ type: 'chatCutoff', ids: Object.keys(cutoffs()) })
             post({ type: 'rewindCard', year: rewindCardYear(ctx) })
+            if (!mode || mode === 'sidebar') await refreshRovo(post)
             break
           case 'rewind':
             openRewind(ctx, '', msg.year)
@@ -2330,8 +2346,9 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
             // quick = only what changed on disk; deep = re-parse every transcript
             const n = scan.rescan(msg.deep)
             refreshLive(broadcast)
+            const rovo = await refreshRovo(broadcast)
             vscode.window.setStatusBarMessage(
-              `$(check) ${msg.deep ? 'Full scan' : 'Scan'}: ${n} chats`, 2500)
+              `$(check) ${msg.deep ? 'Full scan' : 'Scan'}: ${n + rovo} chats`, 2500)
             break
           }
           case 'dashboard':
@@ -2522,9 +2539,11 @@ function wire (ctx, w, onDispose, mode, isVisible = () => true, opts = {}) {
               })
             }
             break
-          case 'search':
-            runSearch(msg.q, post, msg.limit)
+          case 'search': {
+            const source = ['claude', 'codex', 'rovo'].includes(msg.source) ? msg.source : 'all'
+            runSearch(msg.q, m => post({ ...m, source }), msg.limit, post, { source, includeRovo: true })
             break
+          }
           case 'memories':
             post({ type: 'memories', data: scan.memories() })
             break
@@ -3475,6 +3494,7 @@ const READY = new Map()   // id -> { at, data }
 const LOADING = new Map()  // id -> the read already under way, so a click joins it
 const WHOLE = new Map()    // id -> a whole-chat read under way after its quick copy
 function transcriptSoon (id) {
+  if (typeof id === 'string' && id.startsWith('rovo:')) return chatCall('rovoTranscript', id)
   const hit = READY.get(id)
   if (hit && Date.now() - hit.at < 8000) return hit.data
   // a click right after the hover started a read: wait for that one, not a second
@@ -4033,11 +4053,12 @@ function activate (ctx) {
         fillChatTab(ctx, panel, id)
       },
     }),
-    vscode.commands.registerCommand('claudeHistory.refresh', () => {
+    vscode.commands.registerCommand('claudeHistory.refresh', async () => {
       scan.index(true)                       // re-read every transcript from disk
       refreshLive(broadcast)                 // which chats are running right now
       WATCH?.refreshOpen()                   // and any chat that is open, in place
       pushLimits(broadcast, 0, true)         // and ask Anthropic for the usage again
+      await refreshRovo(broadcast)
       vscode.window.setStatusBarMessage('$(check) Agent Logbook refreshed', 2000)
     }),
   )

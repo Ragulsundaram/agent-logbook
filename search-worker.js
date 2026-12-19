@@ -24,6 +24,8 @@ parentPort.on('message', msg => {
     // each chat goes back as it is found, so the first one lands in a fraction
     // of the time the whole sweep takes
     const data = scan.search(msg.q, {
+      source: msg.source,
+      includeRovo: msg.includeRovo,
       limit: msg.limit,
       onChat: (chat, at) => parentPort.postMessage({ id: msg.id, chat, at }),
     })

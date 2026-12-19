@@ -322,6 +322,82 @@ function rescan (deep) {
 }
 
 let memo = null, memoAt = 0
+
+// Rovo CLI rewrites a JSON snapshot instead of appending lines. Keep these
+// read-only chats out of the shared index used by MCP, stats and chat actions.
+const ROVO = path.join(HOME, '.rovo', 'sessions')
+const ROVO_ID = /^rovo:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i
+
+function hasRovo () {
+  try { return fs.lstatSync(ROVO).isDirectory() } catch { return false }
+}
+
+function rovoRefs () {
+  const out = []
+  try {
+    if (!hasRovo()) return out
+    for (const d of fs.readdirSync(ROVO, { withFileTypes: true })) {
+      const id = 'rovo:' + d.name
+      if (!d.isDirectory() || !ROVO_ID.test(id)) continue
+      try {
+        const st = fs.lstatSync(path.join(ROVO, d.name, 'session_context.json'))
+        if (st.isFile()) out.push({ id, provider: 'rovo', lastTs: st.mtimeMs })
+      } catch {}
+    }
+  } catch {}
+  return out
+}
+
+function rovoTranscript (id) {
+  if (typeof id !== 'string') return null
+  const uuid = ROVO_ID.exec(id)?.[1]
+  if (!uuid) return null
+  const dir = path.join(ROVO, uuid)
+  try {
+    if (!hasRovo() || !fs.lstatSync(dir).isDirectory()) return null
+    const file = path.join(dir, 'session_context.json')
+    const meta = path.join(dir, 'metadata.json')
+    const st = fs.lstatSync(file)
+    if (!st.isFile() || !fs.lstatSync(meta).isFile()) return null
+    const ctx = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (ctx?.id !== uuid || !Array.isArray(ctx.message_history) || !Array.isArray(ctx.prompts)) return null
+    const prompts = new Set(ctx.prompts)
+    const turns = []
+    for (const m of ctx.message_history) {
+      if (!Array.isArray(m?.parts)) continue
+      const user = m.kind === 'request'
+      if (!user && m.kind !== 'response') continue
+      for (const p of m.parts) {
+        if (typeof p?.content !== 'string' || !p.content.trim()) continue
+        // Injected context is also a user-prompt. Only show prompts Rovo
+        // separately records as typed, never the surrounding instructions.
+        if (user ? p.part_kind !== 'user-prompt' || !prompts.has(p.content) : p.part_kind !== 'text') continue
+        const ts = typeof m.timestamp === 'string' && Number.isFinite(Date.parse(m.timestamp)) ? m.timestamp : ''
+        turns.push({ role: user ? 'user' : 'assistant', text: p.content, tools: [], ts })
+      }
+    }
+    if (!turns.length) return null
+    const metadata = JSON.parse(fs.readFileSync(meta, 'utf8'))
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null
+    const cwd = typeof metadata?.workspace_path === 'string' ? metadata.workspace_path : ''
+    const title = typeof metadata?.title === 'string' ? metadata.title.trim() : ''
+    return { id, provider: 'rovo', title: title || '(untitled)', cwd, project: projectName(cwd),
+      lastTs: Date.parse(turns.at(-1).ts) || st.mtimeMs, messages: turns.length, cost: 0, branches: [], turns }
+  } catch { return null }   // an incomplete write can be retried on the next scan
+}
+
+function rovoSessions () {
+  const out = []
+  for (const { id } of rovoRefs()) {
+    const chat = rovoTranscript(id)
+    if (chat) {
+      const { turns, ...row } = chat
+      out.push(row)
+    }
+  }
+  return out
+}
+
 // ------------------------------------------------------------------ codex
 // Codex keeps one JSONL per session under ~/.codex/sessions/YYYY/MM/DD. The
 // records differ from Claude's but carry the same facts, so they are folded
@@ -1311,10 +1387,15 @@ function warmSearch () {
 // `sanitize` (used by the MCP server to redact secrets) runs BEFORE matching,
 // not just before display: matching the raw text and hiding it afterwards lets
 // a caller read a secret out letter by letter from which chats come back.
-function search (q, { limit = 60, perChat = 6, onChat = null, sanitize = null } = {}) {
+function search (q, { limit = 60, perChat = 6, onChat = null, sanitize = null, includeRovo = false, source = 'all' } = {}) {
   const started = Date.now()
   const needle = String(q || '').trim().toLowerCase()
-  const all = index()
+  // Filter before counting, streaming or limiting matches. Only the webview opts in to Rovo.
+  let all = source === 'rovo' ? [] : index()
+  if (source !== 'all') all = all.filter(s => (s.provider || 'claude') === source)
+  if (includeRovo && (source === 'all' || source === 'rovo')) {
+    all = all.concat(rovoRefs()).sort((a, b) => b.lastTs - a.lastTs)
+  }
   if (needle.length < 2) {
     return { q: needle, chats: [], scanned: 0, total: all.length, matches: 0, ms: 0, truncated: false }
   }
@@ -1323,13 +1404,17 @@ function search (q, { limit = 60, perChat = 6, onChat = null, sanitize = null } 
 
   const chats = []
   let scanned = 0, matches = 0
-  for (const s of all) {
+  for (const ref of all) {
     if (chats.length >= limit) {
       return { q: needle, chats, scanned, total: all.length, matches,
         ms: Date.now() - started, truncated: true }
     }
-    const entries = searchEntriesFor(s)
     scanned++
+    const s = ref.provider === 'rovo' ? rovoTranscript(ref.id) : ref
+    if (!s) continue
+    const entries = s.provider === 'rovo'
+      ? s.turns.map(t => ({ r: t.role, t: t.text, ts: t.ts }))
+      : searchEntriesFor(s)
     const hits = []
     let total = 0
     for (const en of entries) {
@@ -3095,6 +3180,7 @@ try {
 } catch {}
 
 module.exports = {
+  hasRovo, rovoSessions, rovoTranscript,
   writePrivate, mkdirPrivate, board, textOf, summariseForTest: summariseFile, setBin, index, rescan, search, warmSearch, liveSessionsAsync, resourcesAsync, sessionForPid, livePids, editAt, rename, agents: subAgents, agentTranscript, streaks, analytics, dashboard, branchMap, brief, isFlagged, livePid,
   readOnlyCache, saveCacheNow, groups, groupsFor, editGroups, projectName, refreshUsage, setFlag, trash, trashedList, restore, transcriptQuick, codexLiveAsync, imageAt, liveSessions, memories, transcript, sessionList, stats, trend, limits, toMarkdown, HOME,
   summariseCodexForTest: summariseCodex, headForTest: headOf, withAgentsForTest: withAgents, prettyModel }
